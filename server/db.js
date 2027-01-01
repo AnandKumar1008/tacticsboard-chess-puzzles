@@ -115,18 +115,36 @@ export async function findCachedPuzzlesInRange(
   minRating,
   maxRating,
   excludeIds = [],
-  limit = 5
+  limit = 5,
+  themeAliases = []
 ) {
-  const res = await pool.query(
-    `SELECT *
-     FROM cached_puzzles
-     WHERE rating >= $1
-       AND rating <= $2
-       AND NOT (id = ANY($3::text[]))
-     ORDER BY RANDOM()
-     LIMIT $4`,
-    [minRating, maxRating, excludeIds, limit]
-  );
+  const hasTheme = Array.isArray(themeAliases) && themeAliases.length > 0;
+  const res = hasTheme
+    ? await pool.query(
+        `SELECT *
+         FROM cached_puzzles
+         WHERE rating >= $1
+           AND rating <= $2
+           AND NOT (id = ANY($3::text[]))
+           AND EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements_text(themes) AS t(tag)
+             WHERE LOWER(t.tag) = ANY($5::text[])
+           )
+         ORDER BY RANDOM()
+         LIMIT $4`,
+        [minRating, maxRating, excludeIds, limit, themeAliases]
+      )
+    : await pool.query(
+        `SELECT *
+         FROM cached_puzzles
+         WHERE rating >= $1
+           AND rating <= $2
+           AND NOT (id = ANY($3::text[]))
+         ORDER BY RANDOM()
+         LIMIT $4`,
+        [minRating, maxRating, excludeIds, limit]
+      );
   return res.rows.map(mapCachedRow);
 }
 
@@ -154,15 +172,35 @@ export async function findCachedPuzzleInRange(minRating, maxRating, excludeIds =
   return list[0] || null;
 }
 
-export async function countCachedPuzzlesInRange(minRating, maxRating, excludeIds = []) {
-  const res = await pool.query(
-    `SELECT COUNT(*)::int AS cnt
-     FROM cached_puzzles
-     WHERE rating >= $1
-       AND rating <= $2
-       AND NOT (id = ANY($3::text[]))`,
-    [minRating, maxRating, excludeIds]
-  );
+export async function countCachedPuzzlesInRange(
+  minRating,
+  maxRating,
+  excludeIds = [],
+  themeAliases = []
+) {
+  const hasTheme = Array.isArray(themeAliases) && themeAliases.length > 0;
+  const res = hasTheme
+    ? await pool.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM cached_puzzles
+         WHERE rating >= $1
+           AND rating <= $2
+           AND NOT (id = ANY($3::text[]))
+           AND EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements_text(themes) AS t(tag)
+             WHERE LOWER(t.tag) = ANY($4::text[])
+           )`,
+        [minRating, maxRating, excludeIds, themeAliases]
+      )
+    : await pool.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM cached_puzzles
+         WHERE rating >= $1
+           AND rating <= $2
+           AND NOT (id = ANY($3::text[]))`,
+        [minRating, maxRating, excludeIds]
+      );
   return res.rows[0]?.cnt ?? 0;
 }
 

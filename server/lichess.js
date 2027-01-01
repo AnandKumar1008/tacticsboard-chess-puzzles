@@ -4,51 +4,39 @@ import {
   findCachedPuzzlesInRange,
   saveCachedPuzzle
 } from './db.js';
+import {
+  THEME_LABEL_MAP,
+  getThemeAliasesLower,
+  puzzleMatchesTheme
+} from '../src/data/themes.js';
 
 const LICHESS_BASE = 'https://lichess.org/api/puzzle';
 
-const THEME_LABELS = {
-  mateIn1: 'Mate in 1',
-  mateIn2: 'Mate in 2',
-  mateIn3: 'Mate in 3',
-  mateIn4: 'Mate in 4',
-  mateIn5: 'Mate in 5',
-  backRankMate: 'Back Rank Mate',
-  smotheredMate: 'Smothered Mate',
-  arabianMate: 'Arabian Mate',
-  anastasiaMate: 'Anastasia’s Mate',
-  bodenMate: 'Boden’s Mate',
-  fork: 'Fork',
-  pin: 'Pin',
-  skewer: 'Skewer',
-  discoveredAttack: 'Discovered Attack',
-  deflection: 'Deflection',
-  attraction: 'Attraction',
-  sacrifice: 'Sacrifice',
-  promotion: 'Promotion',
-  underPromotion: 'Underpromotion',
-  endgame: 'Endgame',
-  middlegame: 'Middlegame',
-  opening: 'Opening',
+const EXTRA_THEME_LABELS = {
   short: 'Short Tactic',
   long: 'Deep Calculation',
-  crushing: 'Crushing',
-  advantage: 'Winning Advantage',
-  hangingPiece: 'Hanging Piece',
-  trappedPiece: 'Trapped Piece',
-  kingsideAttack: 'Kingside Attack',
-  queensideAttack: 'Queenside Attack',
-  doubleCheck: 'Double Check',
-  quietMove: 'Quiet Move',
-  zugzwang: 'Zugzwang'
+  oneMove: 'One-Move Tactic',
+  veryLong: 'Very Long Calculation',
+  master: 'Master Game',
+  masterVsMaster: 'Master vs Master',
+  superGM: 'Super GM Game'
 };
 
 function formatTheme(raw) {
-  if (THEME_LABELS[raw]) return THEME_LABELS[raw];
+  if (THEME_LABEL_MAP[raw]) return THEME_LABEL_MAP[raw];
+  if (EXTRA_THEME_LABELS[raw]) return EXTRA_THEME_LABELS[raw];
   return raw
     .replace(/([A-Z])/g, ' $1')
     .replace(/^./, (c) => c.toUpperCase())
     .trim();
+}
+
+function buildLichessNextUrl(diff, themeKey = null) {
+  const params = new URLSearchParams({ difficulty: diff });
+  if (themeKey) {
+    params.set('angle', themeKey);
+  }
+  return `${LICHESS_BASE}/next?${params.toString()}`;
 }
 
 function getCandidateDifficulties(targetMid) {
@@ -110,7 +98,7 @@ export function normalizeLichessPuzzle(data) {
     }
   }
 
-  const themes = (puzzle.themes || []).slice(0, 4).map(formatTheme);
+  const themes = Array.from(new Set((puzzle.themes || []).map(formatTheme)));
   const primaryTheme = themes[0] || 'Tactical Combination';
 
   return {
@@ -166,26 +154,39 @@ const activeWarmers = new Set();
  * Non-blocking background warmer: ensures Neon cached_puzzles has plenty of puzzles
  * around [userRating, userRating + 150] so future batch requests return in < 10ms.
  */
-export function triggerBackgroundWarmup(userRating, excludeIds = [], minStock = 10) {
-  const minRating = userRating;
-  const maxRating = userRating + 150;
-  const primaryDiff = getCandidateDifficulties(userRating + 75)[0];
+export function triggerBackgroundWarmup(
+  userRatingOrMin,
+  excludeIds = [],
+  minStock = 10,
+  { maxRating = null, themeKey = null } = {}
+) {
+  const minRating = userRatingOrMin;
+  const resolvedMax = maxRating ?? userRatingOrMin + 150;
+  const midRating = Math.round((minRating + resolvedMax) / 2);
+  const primaryDiff = getCandidateDifficulties(midRating)[0];
+  const warmerKey = `${primaryDiff}:${themeKey || 'all'}`;
+  const themeAliases = themeKey ? getThemeAliasesLower(themeKey) : [];
 
-  if (activeWarmers.has(primaryDiff)) return;
-  activeWarmers.add(primaryDiff);
+  if (activeWarmers.has(warmerKey)) return;
+  activeWarmers.add(warmerKey);
 
   (async () => {
     try {
-      const available = await countCachedPuzzlesInRange(minRating, maxRating, excludeIds);
+      const available = await countCachedPuzzlesInRange(
+        minRating,
+        resolvedMax,
+        excludeIds,
+        themeAliases
+      );
       if (available >= minStock) return;
 
-      const diffs = getCandidateDifficulties(userRating + 75);
+      const diffs = getCandidateDifficulties(midRating);
       // Politely fetch up to 8 puzzles serially (Lichess prefers serial requests)
       for (let i = 0; i < 8; i++) {
         const diff = diffs[i < 6 ? 0 : 1];
         try {
           const puzzle = await fetchSingleFromLichess(
-            `${LICHESS_BASE}/next?difficulty=${encodeURIComponent(diff)}`
+            buildLichessNextUrl(diff, themeKey)
           );
           await saveCachedPuzzle(puzzle).catch(() => {});
         } catch (err) {
@@ -194,58 +195,67 @@ export function triggerBackgroundWarmup(userRating, excludeIds = [], minStock = 
         await new Promise((r) => setTimeout(r, 120));
       }
     } finally {
-      activeWarmers.delete(primaryDiff);
+      activeWarmers.delete(warmerKey);
     }
   })().catch(() => {
-    activeWarmers.delete(primaryDiff);
+    activeWarmers.delete(warmerKey);
   });
 }
 
 /**
- * Returns up to `count` unseen puzzles strictly within [userRating, userRating + 150].
- * Pulls immediately from Neon cached_puzzles, tops up synchronously only if needed,
- * and triggers a non-blocking background warmer to keep the cache full.
+ * Returns up to `count` unseen puzzles strictly within [minRating, maxRating]
+ * and (when `themeKey` is set) matching that tactical theme.
  */
 export async function fetchBatchRatedPuzzlesInRange({
   userRating = 1200,
+  minRating = null,
+  maxRating = null,
   excludeIds = [],
-  count = 5
+  count = 5,
+  themeKey = null
 } = {}) {
-  const minRating = userRating;
-  const maxRating = userRating + 150;
+  const effectiveMin = minRating ?? userRating;
+  const effectiveMax = maxRating ?? userRating + 150;
+  const midRating = Math.round((effectiveMin + effectiveMax) / 2);
+  const themeAliases = themeKey ? getThemeAliasesLower(themeKey) : [];
   const excludeSet = new Set(excludeIds);
 
   // 1. Grab as many matching unseen puzzles as possible from Neon cache right away
   const results = await findCachedPuzzlesInRange(
-    minRating,
-    maxRating,
+    effectiveMin,
+    effectiveMax,
     excludeIds,
-    count
+    count,
+    themeAliases
   );
   results.forEach((p) => excludeSet.add(p.id));
 
   // 2. If cache already has at least 1 puzzle, return immediately & warm the rest in the background!
   if (results.length > 0) {
-    triggerBackgroundWarmup(userRating, Array.from(excludeSet), 10);
+    triggerBackgroundWarmup(effectiveMin, Array.from(excludeSet), 10, {
+      maxRating: effectiveMax,
+      themeKey
+    });
     return results;
   }
 
-  // 3. Cold-start for this rating band: fetch from Lichess until we have at least 1-2 matches
-  const difficulties = getCandidateDifficulties(userRating + 75);
-  const maxAttempts = 8;
+  // 3. Cold-start for this filter/rating band: fetch from Lichess until we have 1-2 strict matches
+  const difficulties = getCandidateDifficulties(midRating);
+  const maxAttempts = themeKey ? 12 : 8;
 
   for (let i = 0; i < maxAttempts && results.length < Math.min(count, 2); i++) {
-    const diff = difficulties[i < 5 ? 0 : 1];
+    const diff = difficulties[i < 6 ? 0 : i < 10 ? 1 : 2] || difficulties[0];
     try {
       const puzzle = await fetchSingleFromLichess(
-        `${LICHESS_BASE}/next?difficulty=${encodeURIComponent(diff)}`
+        buildLichessNextUrl(diff, themeKey)
       );
       await saveCachedPuzzle(puzzle).catch(() => {});
 
       if (
         !excludeSet.has(puzzle.id) &&
-        puzzle.rating >= minRating &&
-        puzzle.rating <= maxRating
+        puzzle.rating >= effectiveMin &&
+        puzzle.rating <= effectiveMax &&
+        puzzleMatchesTheme(puzzle, themeKey)
       ) {
         results.push(puzzle);
       }
@@ -256,7 +266,10 @@ export async function fetchBatchRatedPuzzlesInRange({
   }
 
   // Keep filling the cache in the background for subsequent instant clicks
-  triggerBackgroundWarmup(userRating, Array.from(excludeSet), 10);
+  triggerBackgroundWarmup(effectiveMin, Array.from(excludeSet), 10, {
+    maxRating: effectiveMax,
+    themeKey
+  });
   return results;
 }
 

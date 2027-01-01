@@ -32,6 +32,7 @@ import {
   triggerTimedWarmup
 } from './lichess.js';
 import { PUZZLES } from '../src/data/puzzles.js';
+import { THEME_BY_KEY, puzzleMatchesTheme } from '../src/data/themes.js';
 import {
   INITIAL_RATING,
   applyRatingDelta,
@@ -54,11 +55,47 @@ function parseGuestRating(raw) {
   return Math.max(400, Math.min(3000, Math.round(n)));
 }
 
+function parseFilterOptions(query = {}) {
+  const rawTheme = typeof query.theme === 'string' ? query.theme.trim() : '';
+  const themeKey = rawTheme && THEME_BY_KEY[rawTheme] ? rawTheme : null;
+
+  const rawMin =
+    query.minRating !== undefined && query.minRating !== ''
+      ? Number(query.minRating)
+      : null;
+  const rawMax =
+    query.maxRating !== undefined && query.maxRating !== ''
+      ? Number(query.maxRating)
+      : null;
+  const hasCustomRating =
+    (rawMin !== null && Number.isFinite(rawMin)) ||
+    (rawMax !== null && Number.isFinite(rawMax));
+
+  let customMin = null;
+  let customMax = null;
+  if (hasCustomRating) {
+    customMin =
+      rawMin !== null && Number.isFinite(rawMin)
+        ? Math.max(400, Math.min(3000, Math.round(rawMin)))
+        : 400;
+    customMax =
+      rawMax !== null && Number.isFinite(rawMax)
+        ? Math.max(400, Math.min(3000, Math.round(rawMax)))
+        : 3000;
+    if (customMin > customMax) {
+      [customMin, customMax] = [customMax, customMin];
+    }
+  }
+
+  return { themeKey, hasCustomRating, customMin, customMax };
+}
+
 async function buildBatchForUser(
   userId,
   rawExclude = '',
   requestedCount = 5,
-  guestRating = INITIAL_RATING
+  guestRating = INITIAL_RATING,
+  filterQuery = {}
 ) {
   let userRating = parseGuestRating(guestRating);
   let dbSeenIds = [];
@@ -67,8 +104,11 @@ async function buildBatchForUser(
     userRating = dashboard?.user?.currentRating ?? INITIAL_RATING;
     dbSeenIds = await getSeenPuzzleIds(userId);
   }
-  const minRating = userRating;
-  const maxRating = userRating + 150;
+
+  const { themeKey, hasCustomRating, customMin, customMax } =
+    parseFilterOptions(filterQuery);
+  const minRating = hasCustomRating ? customMin : userRating;
+  const maxRating = hasCustomRating ? customMax : userRating + 150;
   const count = Math.max(1, Math.min(10, Number(requestedCount) || 5));
 
   const queryExclude =
@@ -81,18 +121,25 @@ async function buildBatchForUser(
   const excludeIds = Array.from(new Set([...dbSeenIds, ...queryExclude]));
   const excludeSet = new Set(excludeIds);
 
-  // 1. Live Lichess + Neon cached_puzzles strictly within [userRating, userRating + 150]
+  // 1. Live Lichess + Neon cached_puzzles strictly matching [minRating, maxRating] + themeKey
   const puzzles = await fetchBatchRatedPuzzlesInRange({
     userRating,
+    minRating,
+    maxRating,
     excludeIds,
-    count
+    count,
+    themeKey
   });
   puzzles.forEach((p) => excludeSet.add(p.id));
 
-  // 2. Top up with local curated puzzles strictly in [userRating, userRating + 150] if needed
+  // 2. Top up with local curated puzzles strictly matching [minRating, maxRating] + themeKey
   if (puzzles.length < count) {
     const localInBand = PUZZLES.filter(
-      (p) => !excludeSet.has(p.id) && p.rating >= minRating && p.rating <= maxRating
+      (p) =>
+        !excludeSet.has(p.id) &&
+        p.rating >= minRating &&
+        p.rating <= maxRating &&
+        puzzleMatchesTheme(p, themeKey)
     );
     for (const p of localInBand) {
       if (puzzles.length >= count) break;
@@ -101,8 +148,8 @@ async function buildBatchForUser(
     }
   }
 
-  // 3. Only if still 0 puzzles found, widen to [userRating, userRating + 350] unseen
-  if (puzzles.length === 0) {
+  // 3. Only widen if NO custom rating or theme filter is active
+  if (puzzles.length === 0 && !hasCustomRating && !themeKey) {
     const widerCached = await findCachedPuzzlesInRange(
       minRating,
       minRating + 350,
@@ -115,7 +162,7 @@ async function buildBatchForUser(
     });
   }
 
-  if (puzzles.length === 0) {
+  if (puzzles.length === 0 && !hasCustomRating && !themeKey) {
     const localHigher = PUZZLES.filter(
       (p) => !excludeSet.has(p.id) && p.rating >= minRating
     ).sort((a, b) => a.rating - b.rating);
@@ -233,7 +280,8 @@ app.get('/api/puzzles/batch', optionalAuth, async (req, res) => {
       req.auth?.userId || null,
       req.query.exclude,
       req.query.count || 5,
-      req.query.rating
+      req.query.rating,
+      req.query
     );
     res.json({ puzzles });
   } catch (err) {
@@ -242,18 +290,19 @@ app.get('/api/puzzles/batch', optionalAuth, async (req, res) => {
   }
 });
 
-// Fetch a single unseen puzzle strictly in [currentRating, currentRating + 150]
+// Fetch a single unseen puzzle strictly matching rating/theme filters
 app.get('/api/puzzles/next', optionalAuth, async (req, res) => {
   try {
     const puzzles = await buildBatchForUser(
       req.auth?.userId || null,
       req.query.exclude,
       1,
-      req.query.rating
+      req.query.rating,
+      req.query
     );
     if (puzzles.length === 0) {
       return res.status(404).json({
-        error: 'No new unseen puzzles available right now. Please try again in a moment.'
+        error: 'No unseen puzzles matched your filter. Try widening the rating range or clearing the filter.'
       });
     }
     res.json(puzzles[0]);

@@ -6,12 +6,15 @@ import {
   Award,
   Calendar,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Database,
   ExternalLink,
   Eye,
   Flame,
   Globe,
   History,
+  Keyboard,
   Lightbulb,
   Loader2,
   LogIn,
@@ -22,6 +25,7 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  Target,
   Timer,
   TrendingDown,
   TrendingUp,
@@ -36,10 +40,12 @@ import ChessBoard from './components/ChessBoard';
 import GameHubPage from './components/GameHubPage';
 import LeaderboardPage from './components/LeaderboardPage';
 import Navbar from './components/Navbar';
+import PuzzleFilterBar from './components/PuzzleFilterBar';
 import RatingChart from './components/RatingChart';
 import StatsPage from './components/StatsPage';
 import TimedTacticsPage from './components/TimedTacticsPage';
 import { PUZZLES } from './data/puzzles';
+import { getThemeMeta, puzzleMatchesTheme } from './data/themes';
 import {
   INITIAL_RATING,
   applyRatingDelta,
@@ -73,6 +79,49 @@ const THEME_KEY = 'tacticsboard_theme_v1';
 const SOUND_KEY = 'tacticsboard_sound_v1';
 const AUTO_NEXT_KEY = 'tacticsboard_auto_next_v1';
 const GUEST_STORAGE_KEY = 'tacticsboard_guest_v1';
+const PUZZLE_FILTERS_KEY = 'tacticsboard_puzzle_filters_v1';
+const DAILY_GOAL_KEY = 'tacticsboard_daily_goal_v1';
+
+const QUICK_TRAIN_THEMES = [
+  { key: 'fork', label: 'Fork' },
+  { key: 'pin', label: 'Pin' },
+  { key: 'skewer', label: 'Skewer' },
+  { key: 'mateIn1', label: 'Mate in 1' },
+  { key: 'mateIn2', label: 'Mate in 2' },
+  { key: 'backRankMate', label: 'Back Rank Mate' },
+  { key: 'smotheredMate', label: 'Smothered Mate' },
+  { key: 'discoveredAttack', label: 'Discovered Attack' },
+  { key: 'sacrifice', label: 'Sacrifice' },
+  { key: 'endgame', label: 'Endgame' }
+];
+
+function createDefaultPuzzleFilters() {
+  return {
+    themeEnabled: false,
+    theme: 'fork',
+    ratingEnabled: false,
+    minRating: 1000,
+    maxRating: 1600
+  };
+}
+
+function loadPuzzleFilters() {
+  try {
+    const raw = localStorage.getItem(PUZZLE_FILTERS_KEY);
+    if (!raw) return createDefaultPuzzleFilters();
+    const parsed = JSON.parse(raw);
+    const defaults = createDefaultPuzzleFilters();
+    return {
+      themeEnabled: Boolean(parsed.themeEnabled && parsed.theme),
+      theme: typeof parsed.theme === 'string' && parsed.theme ? parsed.theme : defaults.theme,
+      ratingEnabled: Boolean(parsed.ratingEnabled),
+      minRating: Number.isFinite(Number(parsed.minRating)) ? Number(parsed.minRating) : defaults.minRating,
+      maxRating: Number.isFinite(Number(parsed.maxRating)) ? Number(parsed.maxRating) : defaults.maxRating
+    };
+  } catch {
+    return createDefaultPuzzleFilters();
+  }
+}
 const QUEUE_TARGET_SIZE = 5;
 const QUEUE_REFILL_THRESHOLD = 3;
 
@@ -212,6 +261,12 @@ export default function App() {
   const [autoNext, setAutoNext] = useState(
     () => localStorage.getItem(AUTO_NEXT_KEY) === 'true'
   );
+  const [puzzleFilters, setPuzzleFilters] = useState(() => loadPuzzleFilters());
+  const [dailyGoal, setDailyGoal] = useState(() => {
+    const saved = Number(localStorage.getItem(DAILY_GOAL_KEY));
+    return [5, 10, 20, 30].includes(saved) ? saved : 10;
+  });
+  const [showShortcuts, setShowShortcuts] = useState(false);
 
   const [currentPuzzle, setCurrentPuzzle] = useState(null);
 
@@ -219,6 +274,8 @@ export default function App() {
   const [fen, setFen] = useState(PUZZLES[0].fen);
   const [stepIndex, setStepIndex] = useState(0);
   const [moveHistorySan, setMoveHistorySan] = useState([]);
+  const [fenHistory, setFenHistory] = useState([{ fen: PUZZLES[0].fen, lastMove: null }]);
+  const [viewPly, setViewPly] = useState(null); // null = live/latest ply
   const [lastMove, setLastMove] = useState(null);
   const [orientation, setOrientation] = useState('w');
 
@@ -242,6 +299,7 @@ export default function App() {
   const prefetchingRef = useRef(false);
   const timersRef = useRef([]);
   const autoNextRef = useRef(autoNext);
+  const puzzleFiltersRef = useRef(puzzleFilters);
   const activeSnapshotRef = useRef(null);
   const sessionStripRef = useRef(null);
 
@@ -277,6 +335,19 @@ export default function App() {
   }, [autoNext]);
 
   useEffect(() => {
+    puzzleFiltersRef.current = puzzleFilters;
+    try {
+      localStorage.setItem(PUZZLE_FILTERS_KEY, JSON.stringify(puzzleFilters));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [puzzleFilters]);
+
+  useEffect(() => {
+    localStorage.setItem(DAILY_GOAL_KEY, String(dailyGoal));
+  }, [dailyGoal]);
+
+  useEffect(() => {
     if (sessionStripRef.current) {
       sessionStripRef.current.scrollLeft = sessionStripRef.current.scrollWidth;
     }
@@ -301,18 +372,31 @@ export default function App() {
     }
   }
 
-  function getMatchingQueueCount(rating) {
-    return puzzleQueueRef.current.filter(
-      (p) =>
-        !sessionSeenRef.current.has(p.id) &&
-        p.rating >= rating &&
-        p.rating <= rating + 150
+  function puzzleMatchesActiveFilters(puzzle, rating, filtersObj = puzzleFiltersRef.current) {
+    if (sessionSeenRef.current.has(puzzle.id)) return false;
+    const minR = filtersObj?.ratingEnabled ? Number(filtersObj.minRating) : rating;
+    const maxR = filtersObj?.ratingEnabled ? Number(filtersObj.maxRating) : rating + 150;
+    if (puzzle.rating < minR || puzzle.rating > maxR) return false;
+    if (filtersObj?.themeEnabled && filtersObj.theme) {
+      return puzzleMatchesTheme(puzzle, filtersObj.theme);
+    }
+    return true;
+  }
+
+  function getMatchingQueueCount(rating, filtersObj = puzzleFiltersRef.current) {
+    return puzzleQueueRef.current.filter((p) =>
+      puzzleMatchesActiveFilters(p, rating, filtersObj)
     ).length;
   }
 
-  async function prefetchQueueInBackground(rating, extraExclude = []) {
+  async function prefetchQueueInBackground(
+    rating,
+    extraExclude = [],
+    filtersOverride = null
+  ) {
+    const activeFilters = filtersOverride || puzzleFiltersRef.current;
     if (prefetchingRef.current) return;
-    if (getMatchingQueueCount(rating) >= QUEUE_REFILL_THRESHOLD) return;
+    if (getMatchingQueueCount(rating, activeFilters) >= QUEUE_REFILL_THRESHOLD) return;
 
     prefetchingRef.current = true;
     try {
@@ -323,7 +407,12 @@ export default function App() {
           ...extraExclude
         ])
       );
-      const batch = await fetchPuzzleBatch(QUEUE_TARGET_SIZE, excludeIds, rating);
+      const batch = await fetchPuzzleBatch(
+        QUEUE_TARGET_SIZE,
+        excludeIds,
+        rating,
+        activeFilters
+      );
       const existing = new Set(puzzleQueueRef.current.map((p) => p.id));
       for (const p of batch) {
         if (!existing.has(p.id) && !sessionSeenRef.current.has(p.id)) {
@@ -338,13 +427,10 @@ export default function App() {
     }
   }
 
-  function popMatchingPuzzleFromQueue(rating) {
+  function popMatchingPuzzleFromQueue(rating, filtersObj = puzzleFiltersRef.current) {
     const queue = puzzleQueueRef.current;
-    const idx = queue.findIndex(
-      (p) =>
-        !sessionSeenRef.current.has(p.id) &&
-        p.rating >= rating &&
-        p.rating <= rating + 150
+    const idx = queue.findIndex((p) =>
+      puzzleMatchesActiveFilters(p, rating, filtersObj)
     );
     if (idx === -1) return null;
     const [picked] = queue.splice(idx, 1);
@@ -363,6 +449,8 @@ export default function App() {
     setFen(puzzle.fen);
     setStepIndex(0);
     setMoveHistorySan([]);
+    setFenHistory([{ fen: puzzle.fen, lastMove: puzzle.lastMove || null }]);
+    setViewPly(null);
     setLastMove(puzzle.lastMove || null);
     setOrientation(initialChess.turn());
     setStatus('playing');
@@ -379,14 +467,19 @@ export default function App() {
     }
   }
 
-  async function loadNextLivePuzzle({ playChime = true, ratingOverride = null } = {}) {
+  async function loadNextLivePuzzle({
+    playChime = true,
+    ratingOverride = null,
+    filtersOverride = null
+  } = {}) {
     const targetRating = ratingOverride ?? userRating;
+    const activeFilters = filtersOverride || puzzleFiltersRef.current;
 
     // 1. Instant 0ms pop from pre-fetched queue if available
-    const queued = popMatchingPuzzleFromQueue(targetRating);
+    const queued = popMatchingPuzzleFromQueue(targetRating, activeFilters);
     if (queued) {
       loadPuzzle(queued, { playChime });
-      prefetchQueueInBackground(targetRating, [queued.id]);
+      prefetchQueueInBackground(targetRating, [queued.id], activeFilters);
       return;
     }
 
@@ -399,11 +492,21 @@ export default function App() {
           ...(currentPuzzle ? [currentPuzzle.id] : [])
         ])
       );
-      const batch = await fetchPuzzleBatch(QUEUE_TARGET_SIZE, excludeIds, targetRating);
+      const batch = await fetchPuzzleBatch(
+        QUEUE_TARGET_SIZE,
+        excludeIds,
+        targetRating,
+        activeFilters
+      );
       if (batch.length === 0) {
+        const hasFilter =
+          (activeFilters?.themeEnabled && activeFilters?.theme) ||
+          activeFilters?.ratingEnabled;
         setFeedback({
           type: 'error',
-          text: 'No new unseen puzzles available right now. Try again in a moment.'
+          text: hasFilter
+            ? 'No unseen puzzles matched your filter. Try widening the rating range or clearing the filter.'
+            : 'No new unseen puzzles available right now. Try again in a moment.'
         });
         return;
       }
@@ -609,7 +712,48 @@ export default function App() {
       .catch(() => {});
   }
 
-  const chess = useMemo(() => new Chess(fen), [fen]);
+  function handleApplyFilters(nextFilters) {
+    setPuzzleFilters(nextFilters);
+    puzzleFiltersRef.current = nextFilters;
+    puzzleQueueRef.current = [];
+    setReviewEntry(null);
+    activeSnapshotRef.current = null;
+    loadNextLivePuzzle({ playChime: true, filtersOverride: nextFilters });
+  }
+
+  function handleResetFilters() {
+    const cleared = createDefaultPuzzleFilters();
+    setPuzzleFilters(cleared);
+    puzzleFiltersRef.current = cleared;
+    puzzleQueueRef.current = [];
+    setReviewEntry(null);
+    activeSnapshotRef.current = null;
+    loadNextLivePuzzle({ playChime: true, filtersOverride: cleared });
+  }
+
+  function handleQuickTrainTheme(themeKey) {
+    const nextFilters = {
+      ...puzzleFiltersRef.current,
+      themeEnabled: true,
+      theme: themeKey
+    };
+    setPuzzleFilters(nextFilters);
+    puzzleFiltersRef.current = nextFilters;
+    puzzleQueueRef.current = [];
+    setReviewEntry(null);
+    activeSnapshotRef.current = null;
+    navigate('/puzzles');
+    loadNextLivePuzzle({ playChime: true, filtersOverride: nextFilters });
+  }
+
+  const activePlyIndex =
+    viewPly === null ? fenHistory.length - 1 : Math.min(viewPly, fenHistory.length - 1);
+  const isViewingHistory = viewPly !== null && activePlyIndex < fenHistory.length - 1;
+  const displayedFen = fenHistory[activePlyIndex]?.fen || fen;
+  const displayedLastMove = isViewingHistory
+    ? fenHistory[activePlyIndex]?.lastMove || null
+    : lastMove;
+  const chess = useMemo(() => new Chess(displayedFen), [displayedFen]);
   const playerColor = useMemo(
     () => (currentPuzzle ? new Chess(currentPuzzle.fen).turn() : 'w'),
     [currentPuzzle]
@@ -727,9 +871,12 @@ export default function App() {
     const isAlternativeMate = testGame.isCheckmate();
 
     if (isExactMatch || isAlternativeMate) {
-      setFen(testGame.fen());
+      const nextFen = testGame.fen();
+      setFen(nextFen);
       setLastMove({ from, to });
       setMoveHistorySan((prev) => [...prev, moveObj.san]);
+      setFenHistory((prev) => [...prev, { fen: nextFen, lastMove: { from, to } }]);
+      setViewPly(null);
       setHintLevel(0);
       setWrongSquare(null);
 
@@ -795,9 +942,13 @@ export default function App() {
           });
           if (replyMove) {
             playPieceSound(replyMove);
-            setFen(afterReply.fen());
-            setLastMove({ from: replyMove.from, to: replyMove.to });
+            const replyFen = afterReply.fen();
+            const replyLast = { from: replyMove.from, to: replyMove.to };
+            setFen(replyFen);
+            setLastMove(replyLast);
             setMoveHistorySan((prev) => [...prev, replyMove.san]);
+            setFenHistory((prev) => [...prev, { fen: replyFen, lastMove: replyLast }]);
+            setViewPly(null);
             setStepIndex(nextStep + 1);
             setStatus('playing');
             setFeedback({
@@ -929,9 +1080,13 @@ export default function App() {
         });
         if (mv) {
           playPieceSound(mv);
-          setFen(replayGame.fen());
-          setLastMove({ from: mv.from, to: mv.to });
+          const stepFen = replayGame.fen();
+          const stepLast = { from: mv.from, to: mv.to };
+          setFen(stepFen);
+          setLastMove(stepLast);
           setMoveHistorySan((prev) => [...prev, mv.san]);
+          setFenHistory((prev) => [...prev, { fen: stepFen, lastMove: stepLast }]);
+          setViewPly(null);
         }
       }, (idx + 1) * 520);
       timersRef.current.push(timerId);
@@ -1082,6 +1237,76 @@ export default function App() {
   }
 
   // ==================== MAIN DASHBOARD PAGE (/) ====================
+  // Keyboard shortcuts on /puzzles
+  useEffect(() => {
+    if (currentPath !== '/puzzles') return;
+    function onKeyDown(e) {
+      const tag = e.target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'arrowleft') {
+        if (fenHistory.length > 1) {
+          e.preventDefault();
+          setViewPly((prev) => {
+            const cur = prev === null ? fenHistory.length - 1 : prev;
+            return Math.max(0, cur - 1);
+          });
+        }
+      } else if (key === 'arrowright') {
+        if (viewPly !== null) {
+          e.preventDefault();
+          setViewPly((prev) => {
+            if (prev === null) return null;
+            const next = prev + 1;
+            return next >= fenHistory.length - 1 ? null : next;
+          });
+        }
+      } else if (key === 'f') {
+        e.preventDefault();
+        setOrientation((o) => (o === 'w' ? 'b' : 'w'));
+      } else if (key === 'h' && status === 'playing') {
+        e.preventDefault();
+        handleHint();
+      } else if (key === 's' && status === 'playing') {
+        e.preventDefault();
+        handleRevealSolution();
+      } else if (key === 'r') {
+        e.preventDefault();
+        handleRetryPuzzle();
+      } else if (
+        key === 'n' ||
+        (key === 'enter' && (status === 'solved' || status === 'revealed'))
+      ) {
+        if (!loadingPuzzle) {
+          e.preventDefault();
+          handleNextPuzzle();
+        }
+      } else if (key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      } else if (key === 'escape') {
+        setShowShortcuts(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPath, status, loadingPuzzle, fenHistory.length, viewPly, currentPuzzle]);
+
+  const todaySolvedCount = useMemo(() => {
+    const todayKey = new Date().toDateString();
+    return puzzleHistory.filter(
+      (item) =>
+        item.solved &&
+        item.attemptedAt &&
+        new Date(item.attemptedAt).toDateString() === todayKey
+    ).length;
+  }, [puzzleHistory]);
+
+  const dailyGoalPct = Math.min(100, Math.round((todaySolvedCount / dailyGoal) * 100));
+
   if (currentPath === '/') {
     return (
       <div className="app-shell">
@@ -1125,6 +1350,68 @@ export default function App() {
               <Sparkles size={16} />
               <span>Lichess Daily Puzzle</span>
             </button>
+          </div>
+        </section>
+
+        <section className="daily-goal-card">
+          <div className="daily-goal-head">
+            <div className="daily-goal-title">
+              <Target size={16} className="goal-icon" />
+              <div>
+                <span className="card-label">DAILY TACTICS GOAL</span>
+                <p className="daily-goal-sub">
+                  <strong>{todaySolvedCount}</strong> / {dailyGoal} puzzles solved today
+                  {todaySolvedCount >= dailyGoal ? ' — Goal completed!' : ''}
+                </p>
+              </div>
+            </div>
+            <div className="goal-target-pills" title="Change daily puzzle goal">
+              {[5, 10, 20, 30].map((target) => (
+                <button
+                  key={target}
+                  type="button"
+                  className={`goal-pill ${dailyGoal === target ? 'active' : ''}`}
+                  onClick={() => setDailyGoal(target)}
+                >
+                  {target}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="daily-goal-bar">
+            <div
+              className={`daily-goal-fill ${dailyGoalPct >= 100 ? 'complete' : ''}`}
+              style={{ width: `${dailyGoalPct}%` }}
+            />
+          </div>
+        </section>
+
+        <section className="quick-themes-card">
+          <div className="quick-themes-head">
+            <span className="card-label">TRAIN BY THEME</span>
+            <button
+              type="button"
+              className="link-inline"
+              onClick={() => navigate('/puzzles')}
+            >
+              All 45+ Themes & Rating Filters →
+            </button>
+          </div>
+          <div className="quick-themes-row">
+            {QUICK_TRAIN_THEMES.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                className={`quick-theme-chip ${
+                  puzzleFilters.themeEnabled && puzzleFilters.theme === t.key
+                    ? 'active'
+                    : ''
+                }`}
+                onClick={() => handleQuickTrainTheme(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
         </section>
 
@@ -1331,6 +1618,12 @@ export default function App() {
             <span className="profile-elo-sep">·</span>
             <span className="profile-elo-val">{userRating}</span>
           </div>
+
+          <PuzzleFilterBar
+            filters={puzzleFilters}
+            onApplyFilters={handleApplyFilters}
+            onResetFilters={handleResetFilters}
+          />
         </div>
 
         <div className="puzzle-topbar-right">
@@ -1348,6 +1641,31 @@ export default function App() {
             ))}
           </div>
 
+          <div className="shortcuts-wrap">
+            <button
+              type="button"
+              className={`btn-ghost btn-compact ${showShortcuts ? 'filter-active' : ''}`}
+              onClick={() => setShowShortcuts((v) => !v)}
+              title="Keyboard shortcuts & board arrows (?)"
+            >
+              <Keyboard size={15} />
+            </button>
+            {showShortcuts && (
+              <div className="shortcuts-popover" role="dialog" aria-label="Shortcuts">
+                <div className="shortcuts-title">Shortcuts & Board Tools</div>
+                <div className="shortcut-row"><span>Next Puzzle</span><kbd>N</kbd></div>
+                <div className="shortcut-row"><span>Hint</span><kbd>H</kbd></div>
+                <div className="shortcut-row"><span>Solution</span><kbd>S</kbd></div>
+                <div className="shortcut-row"><span>Retry</span><kbd>R</kbd></div>
+                <div className="shortcut-row"><span>Flip Board</span><kbd>F</kbd></div>
+                <div className="shortcut-row"><span>Step Moves</span><kbd>← / →</kbd></div>
+                <div className="shortcut-tip">
+                  Right-click a square to highlight · Right-drag to draw calculation arrows.
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             className="btn-ghost btn-compact"
@@ -1361,7 +1679,7 @@ export default function App() {
             type="button"
             className="btn-ghost btn-compact"
             onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
-            title="Flip board"
+            title="Flip board (F)"
           >
             <RefreshCw size={15} />
           </button>
@@ -1424,10 +1742,15 @@ export default function App() {
             <ChessBoard
               chess={chess}
               orientation={orientation}
-              interactive={Boolean(currentPuzzle) && status === 'playing' && !loadingPuzzle}
-              lastMove={lastMove}
-              hintSquares={hintSquares}
-              wrongSquare={wrongSquare}
+              interactive={
+                Boolean(currentPuzzle) &&
+                status === 'playing' &&
+                !loadingPuzzle &&
+                !isViewingHistory
+              }
+              lastMove={displayedLastMove}
+              hintSquares={isViewingHistory ? [] : hintSquares}
+              wrongSquare={isViewingHistory ? null : wrongSquare}
               boardTheme={boardTheme}
               onMove={handlePlayerMove}
             />
@@ -1435,7 +1758,15 @@ export default function App() {
               <div className="board-loading-overlay">
                 <Loader2 size={26} className="spin-icon" />
                 <span>
-                  Finding unseen puzzle ({userRating}–{userRating + 150} Elo)...
+                  Finding unseen puzzle
+                  {puzzleFilters.themeEnabled && puzzleFilters.theme
+                    ? ` (${getThemeMeta(puzzleFilters.theme)?.label || puzzleFilters.theme})`
+                    : ''}{' '}
+                  (
+                  {puzzleFilters.ratingEnabled
+                    ? `${puzzleFilters.minRating}–${puzzleFilters.maxRating}`
+                    : `${userRating}–${userRating + 150}`}{' '}
+                  Elo)...
                 </span>
               </div>
             )}
@@ -1525,7 +1856,26 @@ export default function App() {
             </div>
 
             <div className="target-band-note">
-              Next puzzle band: <strong>{userRating} – {userRating + 150} Elo</strong>
+              {puzzleFilters.themeEnabled || puzzleFilters.ratingEnabled ? (
+                <>
+                  Active filter:{' '}
+                  <strong>
+                    {puzzleFilters.themeEnabled && puzzleFilters.theme
+                      ? getThemeMeta(puzzleFilters.theme)?.label || puzzleFilters.theme
+                      : 'All Themes'}
+                  </strong>{' '}
+                  ·{' '}
+                  <strong>
+                    {puzzleFilters.ratingEnabled
+                      ? `${puzzleFilters.minRating}–${puzzleFilters.maxRating} Elo`
+                      : `${userRating}–${userRating + 150} Elo`}
+                  </strong>
+                </>
+              ) : (
+                <>
+                  Next puzzle band: <strong>{userRating} – {userRating + 150} Elo</strong>
+                </>
+              )}
             </div>
           </div>
 
@@ -1584,16 +1934,68 @@ export default function App() {
             )}
 
             <div className="moves-section compact-moves">
-              <span className="card-label">MOVES</span>
+              <div className="moves-head-row">
+                <span className="card-label">MOVES</span>
+                {fenHistory.length > 1 && (
+                  <div className="moves-stepper">
+                    <button
+                      type="button"
+                      className="step-btn"
+                      disabled={activePlyIndex <= 0}
+                      onClick={() => setViewPly(Math.max(0, activePlyIndex - 1))}
+                      title="Previous move (←)"
+                    >
+                      <ChevronLeft size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="step-btn"
+                      disabled={!isViewingHistory}
+                      onClick={() =>
+                        setViewPly(
+                          activePlyIndex + 1 >= fenHistory.length - 1
+                            ? null
+                            : activePlyIndex + 1
+                        )
+                      }
+                      title="Next move (→)"
+                    >
+                      <ChevronRight size={13} />
+                    </button>
+                    {isViewingHistory && (
+                      <button
+                        type="button"
+                        className="step-live-btn"
+                        onClick={() => setViewPly(null)}
+                      >
+                        Live
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
               {moveHistorySan.length === 0 ? (
-                <p className="moves-empty">Make your move on the board.</p>
+                <p className="moves-empty">
+                  Make your move · Right-drag on board to draw arrows.
+                </p>
               ) : (
                 <div className="moves-list">
-                  {moveHistorySan.map((san, idx) => (
-                    <span key={`${san}-${idx}`} className="move-pill">
-                      {idx + 1}. {san}
-                    </span>
-                  ))}
+                  {moveHistorySan.map((san, idx) => {
+                    const plyIdx = idx + 1;
+                    const isCurrentPly = activePlyIndex === plyIdx;
+                    return (
+                      <button
+                        key={`${san}-${idx}`}
+                        type="button"
+                        className={`move-pill move-pill-btn ${isCurrentPly ? 'active' : ''}`}
+                        onClick={() =>
+                          setViewPly(plyIdx >= fenHistory.length - 1 ? null : plyIdx)
+                        }
+                      >
+                        {idx + 1}. {san}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>

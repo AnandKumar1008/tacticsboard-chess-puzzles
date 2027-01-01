@@ -53,18 +53,38 @@ export async function fetchMyDashboard() {
   return apiRequest('/api/me/dashboard');
 }
 
-export async function fetchPuzzleBatch(count = 5, excludeIds = [], rating = null) {
+export async function fetchPuzzleBatch(
+  count = 5,
+  excludeIds = [],
+  rating = null,
+  filters = null
+) {
   const list = Array.isArray(excludeIds) ? excludeIds.filter(Boolean) : [];
   const params = new URLSearchParams({ count: String(count) });
   if (list.length > 0) params.set('exclude', list.join(','));
   if (typeof rating === 'number' && Number.isFinite(rating)) {
     params.set('rating', String(Math.round(rating)));
   }
+  if (filters?.themeEnabled && filters?.theme) {
+    params.set('theme', filters.theme);
+  }
+  if (filters?.ratingEnabled) {
+    if (Number.isFinite(Number(filters.minRating))) {
+      params.set('minRating', String(Math.round(Number(filters.minRating))));
+    }
+    if (Number.isFinite(Number(filters.maxRating))) {
+      params.set('maxRating', String(Math.round(Number(filters.maxRating))));
+    }
+  }
   const data = await apiRequest(`/api/puzzles/batch?${params.toString()}`);
   return data.puzzles || [];
 }
 
-export async function fetchNextRatedPuzzle(excludeIds = [], rating = null) {
+export async function fetchNextRatedPuzzle(
+  excludeIds = [],
+  rating = null,
+  filters = null
+) {
   const list = Array.isArray(excludeIds)
     ? excludeIds.filter(Boolean)
     : excludeIds
@@ -74,6 +94,17 @@ export async function fetchNextRatedPuzzle(excludeIds = [], rating = null) {
   if (list.length > 0) params.set('exclude', list.join(','));
   if (typeof rating === 'number' && Number.isFinite(rating)) {
     params.set('rating', String(Math.round(rating)));
+  }
+  if (filters?.themeEnabled && filters?.theme) {
+    params.set('theme', filters.theme);
+  }
+  if (filters?.ratingEnabled) {
+    if (Number.isFinite(Number(filters.minRating))) {
+      params.set('minRating', String(Math.round(Number(filters.minRating))));
+    }
+    if (Number.isFinite(Number(filters.maxRating))) {
+      params.set('maxRating', String(Math.round(Number(filters.maxRating))));
+    }
   }
   const qs = params.toString() ? `?${params.toString()}` : '';
   return apiRequest(`/api/puzzles/next${qs}`);
