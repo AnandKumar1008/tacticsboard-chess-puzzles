@@ -1120,6 +1120,76 @@ export default function App() {
       });
   }
 
+  // Keyboard shortcuts on /puzzles (must stay above all early returns)
+  useEffect(() => {
+    if (currentPath !== '/puzzles') return;
+    function onKeyDown(e) {
+      const tag = e.target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'arrowleft') {
+        if (fenHistory.length > 1) {
+          e.preventDefault();
+          setViewPly((prev) => {
+            const cur = prev === null ? fenHistory.length - 1 : prev;
+            return Math.max(0, cur - 1);
+          });
+        }
+      } else if (key === 'arrowright') {
+        if (viewPly !== null) {
+          e.preventDefault();
+          setViewPly((prev) => {
+            if (prev === null) return null;
+            const next = prev + 1;
+            return next >= fenHistory.length - 1 ? null : next;
+          });
+        }
+      } else if (key === 'f') {
+        e.preventDefault();
+        setOrientation((o) => (o === 'w' ? 'b' : 'w'));
+      } else if (key === 'h' && status === 'playing') {
+        e.preventDefault();
+        handleHint();
+      } else if (key === 's' && status === 'playing') {
+        e.preventDefault();
+        handleRevealSolution();
+      } else if (key === 'r') {
+        e.preventDefault();
+        handleRetryPuzzle();
+      } else if (
+        key === 'n' ||
+        (key === 'enter' && (status === 'solved' || status === 'revealed'))
+      ) {
+        if (!loadingPuzzle) {
+          e.preventDefault();
+          handleNextPuzzle();
+        }
+      } else if (key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      } else if (key === 'escape') {
+        setShowShortcuts(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPath, status, loadingPuzzle, fenHistory.length, viewPly, currentPuzzle]);
+
+  const todaySolvedCount = useMemo(() => {
+    const todayKey = new Date().toDateString();
+    return puzzleHistory.filter(
+      (item) =>
+        item.solved &&
+        item.attemptedAt &&
+        new Date(item.attemptedAt).toDateString() === todayKey
+    ).length;
+  }, [puzzleHistory]);
+
+  const dailyGoalPct = Math.min(100, Math.round((todaySolvedCount / dailyGoal) * 100));
+
   if (!authChecked) {
     return (
       <div className="auth-page">
@@ -1237,76 +1307,6 @@ export default function App() {
   }
 
   // ==================== MAIN DASHBOARD PAGE (/) ====================
-  // Keyboard shortcuts on /puzzles
-  useEffect(() => {
-    if (currentPath !== '/puzzles') return;
-    function onKeyDown(e) {
-      const tag = e.target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-
-      const key = e.key.toLowerCase();
-      if (key === 'arrowleft') {
-        if (fenHistory.length > 1) {
-          e.preventDefault();
-          setViewPly((prev) => {
-            const cur = prev === null ? fenHistory.length - 1 : prev;
-            return Math.max(0, cur - 1);
-          });
-        }
-      } else if (key === 'arrowright') {
-        if (viewPly !== null) {
-          e.preventDefault();
-          setViewPly((prev) => {
-            if (prev === null) return null;
-            const next = prev + 1;
-            return next >= fenHistory.length - 1 ? null : next;
-          });
-        }
-      } else if (key === 'f') {
-        e.preventDefault();
-        setOrientation((o) => (o === 'w' ? 'b' : 'w'));
-      } else if (key === 'h' && status === 'playing') {
-        e.preventDefault();
-        handleHint();
-      } else if (key === 's' && status === 'playing') {
-        e.preventDefault();
-        handleRevealSolution();
-      } else if (key === 'r') {
-        e.preventDefault();
-        handleRetryPuzzle();
-      } else if (
-        key === 'n' ||
-        (key === 'enter' && (status === 'solved' || status === 'revealed'))
-      ) {
-        if (!loadingPuzzle) {
-          e.preventDefault();
-          handleNextPuzzle();
-        }
-      } else if (key === '?') {
-        e.preventDefault();
-        setShowShortcuts((v) => !v);
-      } else if (key === 'escape') {
-        setShowShortcuts(false);
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPath, status, loadingPuzzle, fenHistory.length, viewPly, currentPuzzle]);
-
-  const todaySolvedCount = useMemo(() => {
-    const todayKey = new Date().toDateString();
-    return puzzleHistory.filter(
-      (item) =>
-        item.solved &&
-        item.attemptedAt &&
-        new Date(item.attemptedAt).toDateString() === todayKey
-    ).length;
-  }, [puzzleHistory]);
-
-  const dailyGoalPct = Math.min(100, Math.round((todaySolvedCount / dailyGoal) * 100));
-
   if (currentPath === '/') {
     return (
       <div className="app-shell">
