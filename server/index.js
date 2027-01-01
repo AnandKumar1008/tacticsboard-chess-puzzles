@@ -17,6 +17,7 @@ import {
 } from './db.js';
 import {
   hashPassword,
+  optionalAuth,
   requireAuth,
   signToken,
   verifyPassword
@@ -44,14 +45,29 @@ app.use(express.json());
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-async function buildBatchForUser(userId, rawExclude = '', requestedCount = 5) {
-  const dashboard = await getUserDashboardById(userId);
-  const userRating = dashboard?.user?.currentRating ?? INITIAL_RATING;
+function parseGuestRating(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return INITIAL_RATING;
+  return Math.max(400, Math.min(3000, Math.round(n)));
+}
+
+async function buildBatchForUser(
+  userId,
+  rawExclude = '',
+  requestedCount = 5,
+  guestRating = INITIAL_RATING
+) {
+  let userRating = parseGuestRating(guestRating);
+  let dbSeenIds = [];
+  if (userId) {
+    const dashboard = await getUserDashboardById(userId);
+    userRating = dashboard?.user?.currentRating ?? INITIAL_RATING;
+    dbSeenIds = await getSeenPuzzleIds(userId);
+  }
   const minRating = userRating;
   const maxRating = userRating + 150;
   const count = Math.max(1, Math.min(10, Number(requestedCount) || 5));
 
-  const dbSeenIds = await getSeenPuzzleIds(userId);
   const queryExclude =
     typeof rawExclude === 'string'
       ? rawExclude
@@ -208,12 +224,13 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 // Fetch a batch of unseen puzzles strictly in [currentRating, currentRating + 150]
-app.get('/api/puzzles/batch', requireAuth, async (req, res) => {
+app.get('/api/puzzles/batch', optionalAuth, async (req, res) => {
   try {
     const puzzles = await buildBatchForUser(
-      req.auth.userId,
+      req.auth?.userId || null,
       req.query.exclude,
-      req.query.count || 5
+      req.query.count || 5,
+      req.query.rating
     );
     res.json({ puzzles });
   } catch (err) {
@@ -223,9 +240,14 @@ app.get('/api/puzzles/batch', requireAuth, async (req, res) => {
 });
 
 // Fetch a single unseen puzzle strictly in [currentRating, currentRating + 150]
-app.get('/api/puzzles/next', requireAuth, async (req, res) => {
+app.get('/api/puzzles/next', optionalAuth, async (req, res) => {
   try {
-    const puzzles = await buildBatchForUser(req.auth.userId, req.query.exclude, 1);
+    const puzzles = await buildBatchForUser(
+      req.auth?.userId || null,
+      req.query.exclude,
+      1,
+      req.query.rating
+    );
     if (puzzles.length === 0) {
       return res.status(404).json({
         error: 'No new unseen puzzles available right now. Please try again in a moment.'
@@ -239,7 +261,7 @@ app.get('/api/puzzles/next', requireAuth, async (req, res) => {
 });
 
 // Fetch today's official Lichess Daily Puzzle
-app.get('/api/puzzles/daily', requireAuth, async (_req, res) => {
+app.get('/api/puzzles/daily', optionalAuth, async (_req, res) => {
   try {
     const puzzle = await fetchDailyLichessPuzzle();
     res.json(puzzle);
@@ -252,10 +274,13 @@ app.get('/api/puzzles/daily', requireAuth, async (_req, res) => {
 // Prefetch Timed Tactics puzzles:
 // - rampPuzzles: basic Elo (~600+) strictly non-decreasing up to userRating
 // - steadyPuzzles: strictly within [userRating - 100, userRating + 150]
-app.get('/api/puzzles/timed-batch', requireAuth, async (req, res) => {
+app.get('/api/puzzles/timed-batch', optionalAuth, async (req, res) => {
   try {
-    const dashboard = await getUserDashboardById(req.auth.userId);
-    const userRating = dashboard?.user?.currentRating ?? INITIAL_RATING;
+    let userRating = parseGuestRating(req.query.rating);
+    if (req.auth?.userId) {
+      const dashboard = await getUserDashboardById(req.auth.userId);
+      userRating = dashboard?.user?.currentRating ?? INITIAL_RATING;
+    }
     const phase = req.query.phase === 'steady' ? 'steady' : 'init';
     const count = Math.max(4, Math.min(20, Number(req.query.count) || 10));
 

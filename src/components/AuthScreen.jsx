@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeft,
   Eye,
   EyeOff,
   Lock,
@@ -11,8 +12,12 @@ import {
 } from 'lucide-react';
 import { loginUser, registerUser } from '../utils/api';
 
-export default function AuthScreen({ onAuthenticated }) {
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
+export default function AuthScreen({
+  onAuthenticated,
+  initialMode = 'login',
+  onCancel = null
+}) {
+  const [mode, setMode] = useState(initialMode); // 'login' | 'register'
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -48,6 +53,17 @@ export default function AuthScreen({ onAuthenticated }) {
   return (
     <div className="auth-page">
       <div className="auth-card">
+        {onCancel && (
+          <button
+            type="button"
+            className="btn-ghost auth-back-btn"
+            onClick={onCancel}
+          >
+            <ArrowLeft size={14} />
+            <span>Continue as Guest</span>
+          </button>
+        )}
+
         <div className="auth-brand">
           <div className="brand-mark">♞</div>
           <div>

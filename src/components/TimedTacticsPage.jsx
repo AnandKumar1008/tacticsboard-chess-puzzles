@@ -10,6 +10,7 @@ import {
   Globe,
   Lightbulb,
   Loader2,
+  LogIn,
   LogOut,
   Palette,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
   Timer,
   Trophy,
   User,
+  UserPlus,
   Volume2,
   VolumeX,
   Zap
@@ -54,7 +56,8 @@ export default function TimedTacticsPage({
   soundEnabled,
   setSoundEnabled,
   onBackToHome,
-  onLogout
+  onLogout,
+  onOpenAuth
 }) {
   const [timeLeft, setTimeLeft] = useState(durationSeconds);
   const [clockStarted, setClockStarted] = useState(false);
@@ -139,7 +142,8 @@ export default function TimedTacticsPage({
       const data = await fetchTimedPuzzleBatch({
         phase: 'steady',
         count: 10,
-        excludeIds
+        excludeIds,
+        rating: userRating
       });
       const existing = new Set(steadyQueueRef.current.map((p) => p.id));
       for (const p of data.steadyPuzzles || []) {
@@ -218,7 +222,8 @@ export default function TimedTacticsPage({
       const data = await fetchTimedPuzzleBatch({
         phase: 'steady',
         count: 10,
-        excludeIds: Array.from(seenRunIdsRef.current)
+        excludeIds: Array.from(seenRunIdsRef.current),
+        rating: userRating
       });
       const fresh = (data.steadyPuzzles || []).filter(
         (p) => !seenRunIdsRef.current.has(p.id)
@@ -244,7 +249,11 @@ export default function TimedTacticsPage({
       if (rampQueueRef.current.length === 0 && steadyQueueRef.current.length === 0) {
         setLoadingPuzzle(true);
         try {
-          const data = await fetchTimedPuzzleBatch({ phase: 'init', count: 10 });
+          const data = await fetchTimedPuzzleBatch({
+            phase: 'init',
+            count: 10,
+            rating: userRating
+          });
           rampQueueRef.current = [...(data.rampPuzzles || [])];
           steadyQueueRef.current = [...(data.steadyPuzzles || [])];
         } catch {
@@ -316,7 +325,11 @@ export default function TimedTacticsPage({
     (async () => {
       setLoadingPuzzle(true);
       try {
-        const data = await fetchTimedPuzzleBatch({ phase: 'init', count: 10 });
+        const data = await fetchTimedPuzzleBatch({
+          phase: 'init',
+          count: 10,
+          rating: userRating
+        });
         rampQueueRef.current = [...(data.rampPuzzles || [])];
         steadyQueueRef.current = [...(data.steadyPuzzles || [])];
       } finally {
@@ -491,7 +504,7 @@ export default function TimedTacticsPage({
 
           <div className="profile-pill profile-pill-compact">
             <User size={13} />
-            <span>{userProfile.username}</span>
+            <span>{userProfile ? userProfile.username : 'Guest'}</span>
             <span className="profile-elo-sep">·</span>
             <span className="timed-mode-tag">
               <Timer size={12} /> {Math.round(durationSeconds / 60)}:00 Blitz
@@ -532,14 +545,35 @@ export default function TimedTacticsPage({
             <RefreshCw size={15} />
           </button>
 
-          <button
-            type="button"
-            className="btn-ghost btn-compact btn-logout"
-            onClick={onLogout}
-            title="Sign out"
-          >
-            <LogOut size={15} />
-          </button>
+          {userProfile ? (
+            <button
+              type="button"
+              className="btn-ghost btn-compact btn-logout"
+              onClick={onLogout}
+              title="Sign out"
+            >
+              <LogOut size={15} />
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn-ghost btn-compact"
+                onClick={() => onOpenAuth && onOpenAuth('login')}
+              >
+                <LogIn size={14} />
+                <span>Login</span>
+              </button>
+              <button
+                type="button"
+                className="btn-auth-register btn-compact"
+                onClick={() => onOpenAuth && onOpenAuth('register')}
+              >
+                <UserPlus size={14} />
+                <span>Register</span>
+              </button>
+            </>
+          )}
         </div>
       </header>
 

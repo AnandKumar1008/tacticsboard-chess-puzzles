@@ -14,6 +14,7 @@ import {
   History,
   Lightbulb,
   Loader2,
+  LogIn,
   LogOut,
   Palette,
   Play,
@@ -26,6 +27,7 @@ import {
   TrendingUp,
   Trophy,
   User,
+  UserPlus,
   Volume2,
   VolumeX
 } from 'lucide-react';
@@ -59,8 +61,49 @@ import {
 const THEME_KEY = 'tacticsboard_theme_v1';
 const SOUND_KEY = 'tacticsboard_sound_v1';
 const AUTO_NEXT_KEY = 'tacticsboard_auto_next_v1';
+const GUEST_STORAGE_KEY = 'tacticsboard_guest_v1';
 const QUEUE_TARGET_SIZE = 5;
 const QUEUE_REFILL_THRESHOLD = 3;
+
+function createDefaultGuestState() {
+  return {
+    userRating: INITIAL_RATING,
+    bestRating: INITIAL_RATING,
+    ratingHistory: [INITIAL_RATING],
+    puzzleHistory: [],
+    stats: { solved: 0, wrongSubmissions: 0, streak: 0, bestStreak: 0 },
+    analytics: { weeklyImprovement: 0, weeklyPuzzlesSolved: 0, monthlyPuzzlesSolved: 0 },
+    seenIds: []
+  };
+}
+
+function loadGuestState() {
+  try {
+    const raw = localStorage.getItem(GUEST_STORAGE_KEY);
+    if (!raw) return createDefaultGuestState();
+    const parsed = JSON.parse(raw);
+    const defaults = createDefaultGuestState();
+    return {
+      userRating: typeof parsed.userRating === 'number' ? parsed.userRating : defaults.userRating,
+      bestRating: typeof parsed.bestRating === 'number' ? parsed.bestRating : defaults.bestRating,
+      ratingHistory: Array.isArray(parsed.ratingHistory) && parsed.ratingHistory.length > 0 ? parsed.ratingHistory : defaults.ratingHistory,
+      puzzleHistory: Array.isArray(parsed.puzzleHistory) ? parsed.puzzleHistory : [],
+      stats: { ...defaults.stats, ...(parsed.stats || {}) },
+      analytics: { ...defaults.analytics, ...(parsed.analytics || {}) },
+      seenIds: Array.isArray(parsed.seenIds) ? parsed.seenIds : []
+    };
+  } catch {
+    return createDefaultGuestState();
+  }
+}
+
+function saveGuestState(state) {
+  try {
+    localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const BOARD_THEMES = [
   { id: 'green', label: 'Tournament' },
@@ -85,6 +128,7 @@ function formatRelativeTime(iso) {
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [userProfile, setUserProfile] = useState(null);
+  const [authModalMode, setAuthModalMode] = useState(null); // null | 'login' | 'register'
   const [dbStatus, setDbStatus] = useState('connected');
 
   // Page navigation: 'home' (Dashboard) | 'puzzle' (Rated) | 'timed' (Timed Tactics Blitz)
@@ -150,9 +194,14 @@ export default function App() {
   const activeSnapshotRef = useRef(null);
   const sessionStripRef = useRef(null);
 
-  async function prefetchTimedQueuesInBackground() {
+  async function prefetchTimedQueuesInBackground(ratingOverride = null) {
     try {
-      const data = await fetchTimedPuzzleBatch({ phase: 'init', count: 12 });
+      const targetRating = ratingOverride ?? userRating;
+      const data = await fetchTimedPuzzleBatch({
+        phase: 'init',
+        count: 12,
+        rating: targetRating
+      });
       timedPrefetchRef.current = {
         ramp: data.rampPuzzles || [],
         steady: data.steadyPuzzles || [],
@@ -223,7 +272,7 @@ export default function App() {
           ...extraExclude
         ])
       );
-      const batch = await fetchPuzzleBatch(QUEUE_TARGET_SIZE, excludeIds);
+      const batch = await fetchPuzzleBatch(QUEUE_TARGET_SIZE, excludeIds, rating);
       const existing = new Set(puzzleQueueRef.current.map((p) => p.id));
       for (const p of batch) {
         if (!existing.has(p.id) && !sessionSeenRef.current.has(p.id)) {
@@ -299,7 +348,7 @@ export default function App() {
           ...(currentPuzzle ? [currentPuzzle.id] : [])
         ])
       );
-      const batch = await fetchPuzzleBatch(QUEUE_TARGET_SIZE, excludeIds);
+      const batch = await fetchPuzzleBatch(QUEUE_TARGET_SIZE, excludeIds, targetRating);
       if (batch.length === 0) {
         setFeedback({
           type: 'error',
@@ -375,11 +424,27 @@ export default function App() {
     setRatingHistory(data.ratingHistory);
   }
 
-  // Restore session if a valid JWT token exists & silently pre-fetch first batch of puzzles
+  function applyGuestState(guest) {
+    setUserProfile(null);
+    setDbStatus('guest');
+    setUserRating(guest.userRating);
+    setBestRating(guest.bestRating);
+    setRatingHistory(guest.ratingHistory);
+    setPuzzleHistory(guest.puzzleHistory);
+    setStats(guest.stats);
+    setAnalytics(guest.analytics);
+    sessionSeenRef.current = new Set(guest.seenIds || []);
+  }
+
+  // Restore session if a valid JWT token exists; otherwise start immediately in Guest Mode
   useEffect(() => {
     const token = getAuthToken();
     if (!token) {
+      const guest = loadGuestState();
+      applyGuestState(guest);
       setAuthChecked(true);
+      prefetchQueueInBackground(guest.userRating);
+      prefetchTimedQueuesInBackground(guest.userRating);
       return;
     }
 
@@ -391,12 +456,15 @@ export default function App() {
         applyDashboardData(data);
         setPage('home');
         prefetchQueueInBackground(data.user.currentRating);
-        prefetchTimedQueuesInBackground();
+        prefetchTimedQueuesInBackground(data.user.currentRating);
       })
       .catch(() => {
         if (cancelled) return;
         clearAuthToken();
-        setUserProfile(null);
+        const guest = loadGuestState();
+        applyGuestState(guest);
+        prefetchQueueInBackground(guest.userRating);
+        prefetchTimedQueuesInBackground(guest.userRating);
       })
       .finally(() => {
         if (!cancelled) setAuthChecked(true);
@@ -409,6 +477,7 @@ export default function App() {
   }, []);
 
   function handleAuthenticated(data) {
+    setAuthModalMode(null);
     setDbStatus('connected');
     applyDashboardData(data);
     puzzleQueueRef.current = [];
@@ -421,32 +490,40 @@ export default function App() {
     setPage('home');
     // Immediately pre-fetch both rated and timed puzzles while user views the dashboard
     prefetchQueueInBackground(data.user.currentRating);
-    prefetchTimedQueuesInBackground();
+    prefetchTimedQueuesInBackground(data.user.currentRating);
   }
 
   function handleLogout() {
     clearTimers();
     clearAuthToken();
-    setUserProfile(null);
+    setAuthModalMode(null);
     setCurrentPuzzle(null);
     setSessionLog([]);
     setReviewEntry(null);
     activeSnapshotRef.current = null;
     puzzleQueueRef.current = [];
     timedPrefetchRef.current = { ramp: [], steady: [], ready: false };
-    sessionSeenRef.current = new Set();
+    const guest = loadGuestState();
+    applyGuestState(guest);
     setPage('home');
+    prefetchQueueInBackground(guest.userRating);
+    prefetchTimedQueuesInBackground(guest.userRating);
   }
 
   function handleBackToHome() {
     clearTimers();
     setPage('home');
+    if (!userProfile) {
+      prefetchQueueInBackground(userRating);
+      prefetchTimedQueuesInBackground(userRating);
+      return;
+    }
     fetchMyDashboard()
       .then((data) => {
         setDbStatus('connected');
         applyDashboardData(data);
         prefetchQueueInBackground(data.user.currentRating);
-        prefetchTimedQueuesInBackground();
+        prefetchTimedQueuesInBackground(data.user.currentRating);
       })
       .catch(() => {});
   }
@@ -481,35 +558,60 @@ export default function App() {
     );
     const optimisticRating = applyRatingDelta(userRating, optimisticDelta);
 
-    setUserRating(optimisticRating);
-    setBestRating((prev) => Math.max(prev, optimisticRating));
-    setRatingHistory((prev) => [...prev, optimisticRating]);
-    setLastDelta(optimisticDelta);
-    setStats((prev) => {
-      if (solved) {
-        const nextStreak = prev.streak + 1;
-        return {
-          ...prev,
-          solved: prev.solved + 1,
-          streak: nextStreak,
-          bestStreak: Math.max(prev.bestStreak, nextStreak)
+    const nextBestRating = Math.max(bestRating, optimisticRating);
+    const nextRatingHistory = [...ratingHistory, optimisticRating].slice(-60);
+    const nextStats = solved
+      ? {
+          ...stats,
+          solved: stats.solved + 1,
+          streak: stats.streak + 1,
+          bestStreak: Math.max(stats.bestStreak, stats.streak + 1)
+        }
+      : {
+          ...stats,
+          wrongSubmissions: stats.wrongSubmissions + 1,
+          streak: 0
         };
-      }
-      return {
-        ...prev,
-        wrongSubmissions: prev.wrongSubmissions + 1,
-        streak: 0
-      };
-    });
-    setAnalytics((prev) => ({
-      weeklyImprovement: prev.weeklyImprovement + optimisticDelta,
+    const nextAnalytics = {
+      weeklyImprovement: analytics.weeklyImprovement + optimisticDelta,
       weeklyPuzzlesSolved: solved
-        ? prev.weeklyPuzzlesSolved + 1
-        : prev.weeklyPuzzlesSolved,
+        ? analytics.weeklyPuzzlesSolved + 1
+        : analytics.weeklyPuzzlesSolved,
       monthlyPuzzlesSolved: solved
-        ? prev.monthlyPuzzlesSolved + 1
-        : prev.monthlyPuzzlesSolved
-    }));
+        ? analytics.monthlyPuzzlesSolved + 1
+        : analytics.monthlyPuzzlesSolved
+    };
+
+    setUserRating(optimisticRating);
+    setBestRating(nextBestRating);
+    setRatingHistory(nextRatingHistory);
+    setLastDelta(optimisticDelta);
+    setStats(nextStats);
+    setAnalytics(nextAnalytics);
+
+    if (!userProfile) {
+      const guestAttempt = {
+        id: `guest-${Date.now()}-${Math.random()}`,
+        puzzleId: currentPuzzle.id,
+        puzzleRating: currentPuzzle.rating,
+        solved,
+        ratingDelta: optimisticDelta,
+        attemptedAt: new Date().toISOString()
+      };
+      const nextHistory = [guestAttempt, ...puzzleHistory].slice(0, 50);
+      setPuzzleHistory(nextHistory);
+      saveGuestState({
+        userRating: optimisticRating,
+        bestRating: nextBestRating,
+        ratingHistory: nextRatingHistory,
+        puzzleHistory: nextHistory,
+        stats: nextStats,
+        analytics: nextAnalytics,
+        seenIds: Array.from(sessionSeenRef.current).slice(-200)
+      });
+      prefetchQueueInBackground(optimisticRating);
+      return optimisticDelta;
+    }
 
     recordMyAttempt({
       puzzleId: currentPuzzle.id,
@@ -763,12 +865,24 @@ export default function App() {
 
   function handleResetProgress() {
     clearTimers();
+    if (!userProfile) {
+      localStorage.removeItem(GUEST_STORAGE_KEY);
+      const freshGuest = createDefaultGuestState();
+      applyGuestState(freshGuest);
+      puzzleQueueRef.current = [];
+      timedPrefetchRef.current = { ramp: [], steady: [], ready: false };
+      setSessionLog([]);
+      prefetchQueueInBackground(INITIAL_RATING);
+      prefetchTimedQueuesInBackground(INITIAL_RATING);
+      return;
+    }
     resetMyDashboard()
       .then((data) => {
         setDbStatus('connected');
         applyDashboardData(data);
         puzzleQueueRef.current = [];
         sessionSeenRef.current = new Set();
+        setSessionLog([]);
         prefetchQueueInBackground(INITIAL_RATING);
       })
       .catch((err) => {
@@ -779,13 +893,20 @@ export default function App() {
   if (!authChecked) {
     return (
       <div className="auth-page">
-        <div className="auth-loading">Loading your chess profile...</div>
+        <div className="auth-loading">Loading TacticsBoard...</div>
       </div>
     );
   }
 
-  if (!userProfile) {
-    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+  if (authModalMode) {
+    return (
+      <AuthScreen
+        key={authModalMode}
+        initialMode={authModalMode}
+        onAuthenticated={handleAuthenticated}
+        onCancel={() => setAuthModalMode(null)}
+      />
+    );
   }
 
   const totalAttempts = stats.solved + stats.wrongSubmissions;
@@ -807,6 +928,7 @@ export default function App() {
         setSoundEnabled={setSoundEnabled}
         onBackToHome={handleBackToHome}
         onLogout={handleLogout}
+        onOpenAuth={(mode) => setAuthModalMode(mode)}
       />
     );
   }
@@ -825,35 +947,64 @@ export default function App() {
           </div>
 
           <div className="topbar-controls">
-            <div className="profile-pill" title={userProfile.email}>
-              <User size={14} />
-              <span>{userProfile.username}</span>
-            </div>
+            {userProfile ? (
+              <>
+                <div className="profile-pill" title={userProfile.email}>
+                  <User size={14} />
+                  <span>{userProfile.username}</span>
+                </div>
 
-            <span
-              className={`db-pill db-${dbStatus}`}
-              title="Neon PostgreSQL sync status"
-            >
-              <Database size={13} />
-              <span>{dbStatus === 'connected' ? 'DB Synced' : 'Offline'}</span>
-            </span>
+                <span
+                  className={`db-pill db-${dbStatus}`}
+                  title="Neon PostgreSQL sync status"
+                >
+                  <Database size={13} />
+                  <span>{dbStatus === 'connected' ? 'DB Synced' : 'Offline'}</span>
+                </span>
 
-            <button
-              type="button"
-              className="btn-ghost btn-logout"
-              onClick={handleLogout}
-              title="Sign out"
-            >
-              <LogOut size={15} />
-              <span>Logout</span>
-            </button>
+                <button
+                  type="button"
+                  className="btn-ghost btn-logout"
+                  onClick={handleLogout}
+                  title="Sign out"
+                >
+                  <LogOut size={15} />
+                  <span>Logout</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="profile-pill guest-pill" title="Playing as Guest (progress saved in this browser)">
+                  <User size={14} />
+                  <span>Guest</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => setAuthModalMode('login')}
+                >
+                  <LogIn size={15} />
+                  <span>Login</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-auth-register"
+                  onClick={() => setAuthModalMode('register')}
+                >
+                  <UserPlus size={15} />
+                  <span>Register</span>
+                </button>
+              </>
+            )}
           </div>
         </header>
 
         <section className="hero-cta-card">
           <div className="hero-cta-text">
             <span className="hero-eyebrow">
-              WELCOME BACK, {userProfile.username.toUpperCase()}
+              {userProfile
+                ? `WELCOME BACK, ${userProfile.username.toUpperCase()}`
+                : 'GUEST MODE · START SOLVING INSTANTLY'}
             </span>
             <h2>Ready to sharpen your tactics?</h2>
             <p>
@@ -924,7 +1075,9 @@ export default function App() {
             <div className="rating-header">
               <div>
                 <span className="card-label">
-                  {userProfile.username.toUpperCase()}’S RATING
+                  {userProfile
+                    ? `${userProfile.username.toUpperCase()}’S RATING`
+                    : 'GUEST RATING'}
                 </span>
                 <div className="rating-number-row">
                   <span className="rating-value">{userRating}</span>
@@ -1080,7 +1233,7 @@ export default function App() {
 
           <div className="profile-pill profile-pill-compact">
             <User size={13} />
-            <span>{userProfile.username}</span>
+            <span>{userProfile ? userProfile.username : 'Guest'}</span>
             <span className="profile-elo-sep">·</span>
             <span className="profile-elo-val">{userRating}</span>
           </div>
@@ -1119,14 +1272,35 @@ export default function App() {
             <RefreshCw size={15} />
           </button>
 
-          <button
-            type="button"
-            className="btn-ghost btn-compact btn-logout"
-            onClick={handleLogout}
-            title="Sign out"
-          >
-            <LogOut size={15} />
-          </button>
+          {userProfile ? (
+            <button
+              type="button"
+              className="btn-ghost btn-compact btn-logout"
+              onClick={handleLogout}
+              title="Sign out"
+            >
+              <LogOut size={15} />
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn-ghost btn-compact"
+                onClick={() => setAuthModalMode('login')}
+              >
+                <LogIn size={14} />
+                <span>Login</span>
+              </button>
+              <button
+                type="button"
+                className="btn-auth-register btn-compact"
+                onClick={() => setAuthModalMode('register')}
+              >
+                <UserPlus size={14} />
+                <span>Register</span>
+              </button>
+            </>
+          )}
         </div>
       </header>
 

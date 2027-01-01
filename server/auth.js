@@ -105,3 +105,17 @@ export function requireAuth(req, res, next) {
   req.auth = payload;
   next();
 }
+
+export function optionalAuth(req, _res, next) {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const payload = verifyToken(token);
+    if (payload && payload.userId) {
+      req.auth = payload;
+      return next();
+    }
+  }
+  req.auth = null;
+  next();
+}

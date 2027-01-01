@@ -1612,6 +1612,44 @@ body {
   background: rgba(56, 189, 248, 0.28);
 }
 
+.guest-pill {
+  border-color: rgba(148, 163, 184, 0.35);
+  color: var(--text-secondary);
+}
+
+.btn-auth-register {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: linear-gradient(135deg, #2563eb, #0284c7);
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.15s ease;
+}
+
+.btn-auth-register:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.btn-auth-register.btn-compact {
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  border-radius: 8px;
+}
+
+.auth-back-btn {
+  align-self: flex-start;
+  margin-bottom: 10px;
+  padding: 5px 10px;
+  font-size: 0.8rem;
+}
+
 .puzzle-side-panel {
   width: 320px;
   height: min(calc(100vh - 82px), 740px);
