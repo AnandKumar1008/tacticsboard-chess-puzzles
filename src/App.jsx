@@ -33,7 +33,11 @@ import {
 } from 'lucide-react';
 import AuthScreen from './components/AuthScreen';
 import ChessBoard from './components/ChessBoard';
+import GameHubPage from './components/GameHubPage';
+import LeaderboardPage from './components/LeaderboardPage';
+import Navbar from './components/Navbar';
 import RatingChart from './components/RatingChart';
+import StatsPage from './components/StatsPage';
 import TimedTacticsPage from './components/TimedTacticsPage';
 import { PUZZLES } from './data/puzzles';
 import {
@@ -50,8 +54,15 @@ import {
   fetchTimedPuzzleBatch,
   getAuthToken,
   recordMyAttempt,
+  recordMyTimedRun,
   resetMyDashboard
 } from './utils/api';
+import {
+  computeTimedStatsFromRuns,
+  createEmptyTimedStats,
+  loadGuestTimedRuns,
+  saveGuestTimedRun
+} from './utils/timedStats';
 import {
   playCaptureSound,
   playMoveSound,
@@ -125,15 +136,33 @@ function formatRelativeTime(iso) {
   return `${Math.floor(diffHr / 24)}d ago`;
 }
 
+function normalizePath(pathname) {
+  if (!pathname || pathname === '/') return '/';
+  const trimmed = pathname.replace(/\/+$/, '') || '/';
+  const allowed = new Set([
+    '/',
+    '/puzzles',
+    '/game',
+    '/game/3',
+    '/game/5',
+    '/game/10',
+    '/stats',
+    '/leaderboard',
+    '/login',
+    '/register'
+  ]);
+  return allowed.has(trimmed) ? trimmed : '/';
+}
+
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [userProfile, setUserProfile] = useState(null);
-  const [authModalMode, setAuthModalMode] = useState(null); // null | 'login' | 'register'
   const [dbStatus, setDbStatus] = useState('connected');
 
-  // Page navigation: 'home' (Dashboard) | 'puzzle' (Rated) | 'timed' (Timed Tactics Blitz)
-  const [page, setPage] = useState('home');
-  const [timedDuration, setTimedDuration] = useState(180);
+  // Real URL-based navigation via History API
+  const [currentPath, setCurrentPath] = useState(() =>
+    normalizePath(window.location.pathname)
+  );
   const [loadingPuzzle, setLoadingPuzzle] = useState(false);
 
   const [userRating, setUserRating] = useState(INITIAL_RATING);
@@ -151,6 +180,28 @@ export default function App() {
     weeklyPuzzlesSolved: 0,
     monthlyPuzzlesSolved: 0
   });
+  const [timedStats, setTimedStats] = useState(() => createEmptyTimedStats());
+
+  function navigate(path, { replace = false } = {}) {
+    const nextPath = normalizePath(path);
+    if (nextPath !== window.location.pathname) {
+      if (replace) {
+        window.history.replaceState({}, '', nextPath);
+      } else {
+        window.history.pushState({}, '', nextPath);
+      }
+    }
+    setCurrentPath(nextPath);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentPath(normalizePath(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const [boardTheme, setBoardTheme] = useState(
     () => localStorage.getItem(THEME_KEY) || 'green'
@@ -381,12 +432,12 @@ export default function App() {
   }
 
   async function handleStartSolving() {
-    setPage('puzzle');
+    navigate('/puzzles');
     await loadNextLivePuzzle({ playChime: true });
   }
 
   async function handleStartDailyPuzzle() {
-    setPage('puzzle');
+    navigate('/puzzles');
     setLoadingPuzzle(true);
     try {
       const daily = await fetchDailyPuzzle();
@@ -422,6 +473,9 @@ export default function App() {
     setAnalytics(data.analytics);
     setPuzzleHistory(data.puzzleHistory);
     setRatingHistory(data.ratingHistory);
+    if (data.timedStats) {
+      setTimedStats(data.timedStats);
+    }
   }
 
   function applyGuestState(guest) {
@@ -433,6 +487,7 @@ export default function App() {
     setPuzzleHistory(guest.puzzleHistory);
     setStats(guest.stats);
     setAnalytics(guest.analytics);
+    setTimedStats(computeTimedStatsFromRuns(loadGuestTimedRuns()));
     sessionSeenRef.current = new Set(guest.seenIds || []);
   }
 
@@ -454,7 +509,6 @@ export default function App() {
         if (cancelled) return;
         setDbStatus('connected');
         applyDashboardData(data);
-        setPage('home');
         prefetchQueueInBackground(data.user.currentRating);
         prefetchTimedQueuesInBackground(data.user.currentRating);
       })
@@ -476,8 +530,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Auto-load a puzzle when user navigates directly to /puzzles
+  useEffect(() => {
+    if (authChecked && currentPath === '/puzzles' && !currentPuzzle && !loadingPuzzle) {
+      loadNextLivePuzzle({ playChime: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authChecked, currentPath]);
+
   function handleAuthenticated(data) {
-    setAuthModalMode(null);
     setDbStatus('connected');
     applyDashboardData(data);
     puzzleQueueRef.current = [];
@@ -487,7 +548,7 @@ export default function App() {
     setSessionLog([]);
     setReviewEntry(null);
     setCurrentPuzzle(null);
-    setPage('home');
+    navigate('/', { replace: true });
     // Immediately pre-fetch both rated and timed puzzles while user views the dashboard
     prefetchQueueInBackground(data.user.currentRating);
     prefetchTimedQueuesInBackground(data.user.currentRating);
@@ -496,7 +557,6 @@ export default function App() {
   function handleLogout() {
     clearTimers();
     clearAuthToken();
-    setAuthModalMode(null);
     setCurrentPuzzle(null);
     setSessionLog([]);
     setReviewEntry(null);
@@ -505,14 +565,14 @@ export default function App() {
     timedPrefetchRef.current = { ramp: [], steady: [], ready: false };
     const guest = loadGuestState();
     applyGuestState(guest);
-    setPage('home');
+    navigate('/', { replace: true });
     prefetchQueueInBackground(guest.userRating);
     prefetchTimedQueuesInBackground(guest.userRating);
   }
 
   function handleBackToHome() {
     clearTimers();
-    setPage('home');
+    navigate('/');
     if (!userProfile) {
       prefetchQueueInBackground(userRating);
       prefetchTimedQueuesInBackground(userRating);
@@ -530,8 +590,23 @@ export default function App() {
 
   function handleStartTimedGame(seconds) {
     clearTimers();
-    setTimedDuration(seconds);
-    setPage('timed');
+    const minutes = Math.round(seconds / 60);
+    navigate(`/game/${minutes}`);
+  }
+
+  function handleTimedRunComplete(run) {
+    if (!userProfile) {
+      const updatedRuns = saveGuestTimedRun(run);
+      setTimedStats(computeTimedStatsFromRuns(updatedRuns));
+      return;
+    }
+    recordMyTimedRun(run)
+      .then((data) => {
+        if (data?.timedStats) {
+          setTimedStats(data.timedStats);
+        }
+      })
+      .catch(() => {});
   }
 
   const chess = useMemo(() => new Chess(fen), [fen]);
@@ -898,13 +973,14 @@ export default function App() {
     );
   }
 
-  if (authModalMode) {
+  if (currentPath === '/login' || currentPath === '/register') {
+    const authMode = currentPath === '/register' ? 'register' : 'login';
     return (
       <AuthScreen
-        key={authModalMode}
-        initialMode={authModalMode}
+        key={authMode}
+        initialMode={authMode}
         onAuthenticated={handleAuthenticated}
-        onCancel={() => setAuthModalMode(null)}
+        onCancel={() => navigate('/')}
       />
     );
   }
@@ -913,91 +989,109 @@ export default function App() {
   const accuracy =
     totalAttempts > 0 ? Math.round((stats.solved / totalAttempts) * 100) : 100;
 
-  // ==================== PAGE 3: TIMED TACTICS GAME PAGE ====================
-  if (page === 'timed') {
+  // ==================== TIMED TACTICS GAME ROUTES (/game/3, /game/5, /game/10) ====================
+  if (
+    currentPath === '/game/3' ||
+    currentPath === '/game/5' ||
+    currentPath === '/game/10'
+  ) {
+    const durationSeconds =
+      currentPath === '/game/3' ? 180 : currentPath === '/game/5' ? 300 : 600;
     return (
       <TimedTacticsPage
+        key={durationSeconds}
         userProfile={userProfile}
         userRating={userRating}
-        durationSeconds={timedDuration}
+        durationSeconds={durationSeconds}
+        formatStat={timedStats?.formats?.[durationSeconds] || null}
+        onRunComplete={handleTimedRunComplete}
         initialRamp={timedPrefetchRef.current.ramp}
         initialSteady={timedPrefetchRef.current.steady}
         boardTheme={boardTheme}
         setBoardTheme={setBoardTheme}
         soundEnabled={soundEnabled}
         setSoundEnabled={setSoundEnabled}
-        onBackToHome={handleBackToHome}
+        onBackToHome={() => navigate('/game')}
         onLogout={handleLogout}
-        onOpenAuth={(mode) => setAuthModalMode(mode)}
+        onOpenAuth={(mode) => navigate(mode === 'register' ? '/register' : '/login')}
       />
     );
   }
 
-  // ==================== PAGE 1: MAIN DASHBOARD PAGE ====================
-  if (page === 'home') {
+  // ==================== TIMED TACTICS HUB (/game) ====================
+  if (currentPath === '/game') {
     return (
       <div className="app-shell">
-        <header className="topbar">
-          <div className="brand">
-            <div className="brand-mark">♞</div>
-            <div>
-              <h1>TacticsBoard</h1>
-              <p className="brand-sub">Live Lichess Rated Chess Puzzles</p>
-            </div>
-          </div>
+        <Navbar
+          currentPath={currentPath}
+          onNavigate={navigate}
+          userProfile={userProfile}
+          dbStatus={dbStatus}
+          onLogout={handleLogout}
+        />
+        <GameHubPage
+          userRating={userRating}
+          timedStats={timedStats}
+          onStartMode={handleStartTimedGame}
+        />
+      </div>
+    );
+  }
 
-          <div className="topbar-controls">
-            {userProfile ? (
-              <>
-                <div className="profile-pill" title={userProfile.email}>
-                  <User size={14} />
-                  <span>{userProfile.username}</span>
-                </div>
+  // ==================== ANALYTICS & STATS (/stats) ====================
+  if (currentPath === '/stats') {
+    return (
+      <div className="app-shell">
+        <Navbar
+          currentPath={currentPath}
+          onNavigate={navigate}
+          userProfile={userProfile}
+          dbStatus={dbStatus}
+          onLogout={handleLogout}
+        />
+        <StatsPage
+          userProfile={userProfile}
+          userRating={userRating}
+          bestRating={bestRating}
+          ratingHistory={ratingHistory}
+          puzzleHistory={puzzleHistory}
+          stats={stats}
+          analytics={analytics}
+          timedStats={timedStats}
+          onStartMode={handleStartTimedGame}
+          onResetProgress={handleResetProgress}
+        />
+      </div>
+    );
+  }
 
-                <span
-                  className={`db-pill db-${dbStatus}`}
-                  title="Neon PostgreSQL sync status"
-                >
-                  <Database size={13} />
-                  <span>{dbStatus === 'connected' ? 'DB Synced' : 'Offline'}</span>
-                </span>
+  // ==================== LEADERBOARD (/leaderboard) ====================
+  if (currentPath === '/leaderboard') {
+    return (
+      <div className="app-shell">
+        <Navbar
+          currentPath={currentPath}
+          onNavigate={navigate}
+          userProfile={userProfile}
+          dbStatus={dbStatus}
+          onLogout={handleLogout}
+        />
+        <LeaderboardPage userProfile={userProfile} onNavigate={navigate} />
+      </div>
+    );
+  }
 
-                <button
-                  type="button"
-                  className="btn-ghost btn-logout"
-                  onClick={handleLogout}
-                  title="Sign out"
-                >
-                  <LogOut size={15} />
-                  <span>Logout</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <div className="profile-pill guest-pill" title="Playing as Guest (progress saved in this browser)">
-                  <User size={14} />
-                  <span>Guest</span>
-                </div>
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  onClick={() => setAuthModalMode('login')}
-                >
-                  <LogIn size={15} />
-                  <span>Login</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn-auth-register"
-                  onClick={() => setAuthModalMode('register')}
-                >
-                  <UserPlus size={15} />
-                  <span>Register</span>
-                </button>
-              </>
-            )}
-          </div>
-        </header>
+  // ==================== MAIN DASHBOARD PAGE (/) ====================
+  if (currentPath === '/') {
+    return (
+      <div className="app-shell">
+        <Navbar
+          currentPath={currentPath}
+          onNavigate={navigate}
+          userProfile={userProfile}
+          dbStatus={dbStatus}
+          onLogout={handleLogout}
+        />
 
         <section className="hero-cta-card">
           <div className="hero-cta-text">
@@ -1286,7 +1380,7 @@ export default function App() {
               <button
                 type="button"
                 className="btn-ghost btn-compact"
-                onClick={() => setAuthModalMode('login')}
+                onClick={() => navigate('/login')}
               >
                 <LogIn size={14} />
                 <span>Login</span>
@@ -1294,7 +1388,7 @@ export default function App() {
               <button
                 type="button"
                 className="btn-auth-register btn-compact"
-                onClick={() => setAuthModalMode('register')}
+                onClick={() => navigate('/register')}
               >
                 <UserPlus size={14} />
                 <span>Register</span>

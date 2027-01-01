@@ -108,3 +108,28 @@ export async function recordMyAttempt({ puzzleId, puzzleRating, solved }) {
 export async function resetMyDashboard() {
   return apiRequest('/api/me/reset', { method: 'POST' });
 }
+
+export async function recordMyTimedRun({
+  durationSeconds,
+  solved,
+  mistakes,
+  accuracy,
+  bestStreak,
+  peakElo
+}) {
+  return apiRequest('/api/me/timed-runs', {
+    method: 'POST',
+    body: JSON.stringify({
+      durationSeconds,
+      solved,
+      mistakes,
+      accuracy,
+      bestStreak,
+      peakElo
+    })
+  });
+}
+
+export async function fetchLeaderboard() {
+  return apiRequest('/api/leaderboard');
+}

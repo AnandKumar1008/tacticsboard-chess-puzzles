@@ -63,3 +63,22 @@ CREATE TABLE IF NOT EXISTS cached_puzzles (
 
 CREATE INDEX IF NOT EXISTS idx_cached_puzzles_rating
   ON cached_puzzles (rating);
+
+-- Timed Tactics run history for per-format statistics (3:00, 5:00, 10:00)
+CREATE TABLE IF NOT EXISTS timed_runs (
+  id BIGSERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  duration_seconds INTEGER NOT NULL,
+  solved INTEGER NOT NULL DEFAULT 0,
+  mistakes INTEGER NOT NULL DEFAULT 0,
+  accuracy INTEGER NOT NULL DEFAULT 100,
+  best_streak INTEGER NOT NULL DEFAULT 0,
+  peak_elo INTEGER NOT NULL DEFAULT 0,
+  played_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_timed_runs_user_mode
+  ON timed_runs (user_id, duration_seconds, played_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_timed_runs_mode_score
+  ON timed_runs (duration_seconds, solved DESC, peak_elo DESC);

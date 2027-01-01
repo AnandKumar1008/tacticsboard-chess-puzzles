@@ -49,6 +49,8 @@ export default function TimedTacticsPage({
   userProfile,
   userRating,
   durationSeconds,
+  formatStat = null,
+  onRunComplete,
   initialRamp = [],
   initialSteady = [],
   boardTheme,
@@ -105,6 +107,7 @@ export default function TimedTacticsPage({
   const prefetchingSteadyRef = useRef(false);
   const timersRef = useRef([]);
   const sessionStripRef = useRef(null);
+  const reportedRunRef = useRef(false);
 
   const steadyMin = Math.max(400, userRating - 100);
   const steadyMax = userRating + 150;
@@ -313,6 +316,7 @@ export default function TimedTacticsPage({
     clearTimers();
     seenRunIdsRef.current = new Set();
     lastRampEloRef.current = 0;
+    reportedRunRef.current = false;
     setTimeLeft(newDuration);
     setClockStarted(false);
     setTimeDeltaChip(null);
@@ -486,6 +490,29 @@ export default function TimedTacticsPage({
   const accuracy =
     totalAttempts > 0 ? Math.round((runStats.solved / totalAttempts) * 100) : 100;
 
+  useEffect(() => {
+    if (gameOver && !reportedRunRef.current) {
+      reportedRunRef.current = true;
+      onRunComplete?.({
+        durationSeconds,
+        solved: runStats.solved,
+        mistakes: runStats.mistakes,
+        accuracy,
+        bestStreak: runStats.bestStreak,
+        peakElo: runStats.peakElo
+      });
+    }
+  }, [gameOver, durationSeconds, runStats, accuracy, onRunComplete]);
+
+  const modeLabel =
+    durationSeconds === 180
+      ? 'Blitz'
+      : durationSeconds === 300
+      ? 'Rapid'
+      : 'Marathon';
+  const bestAfterRun = Math.max(formatStat?.bestScore || 0, runStats.solved);
+  const todayAfterRun = Math.max(formatStat?.todayBest || 0, runStats.solved);
+
   const clockStateClass =
     timeLeft <= 10 ? 'clock-critical' : timeLeft <= 30 ? 'clock-low' : '';
 
@@ -507,7 +534,7 @@ export default function TimedTacticsPage({
             <span>{userProfile ? userProfile.username : 'Guest'}</span>
             <span className="profile-elo-sep">·</span>
             <span className="timed-mode-tag">
-              <Timer size={12} /> {Math.round(durationSeconds / 60)}:00 Blitz
+              <Timer size={12} /> {Math.round(durationSeconds / 60)}:00 {modeLabel}
             </span>
           </div>
         </div>
@@ -631,7 +658,9 @@ export default function TimedTacticsPage({
                   </div>
                   <h2>Time’s Up!</h2>
                   <p className="timed-over-sub">
-                    {Math.round(durationSeconds / 60)}:00 Timed Tactics Run Complete
+                    {Math.round(durationSeconds / 60)}:00 {modeLabel} Complete · Best:{' '}
+                    <strong>{bestAfterRun}</strong> · Today:{' '}
+                    <strong>{todayAfterRun}</strong>
                   </p>
 
                   <div className="timed-summary-grid">

@@ -261,6 +261,158 @@ export async function getUserDashboardById(userId) {
       ratingDelta: r.rating_delta,
       attemptedAt: r.attempted_at
     })),
-    ratingHistory
+    ratingHistory,
+    timedStats: await getTimedStatsForUser(user.id)
+  };
+}
+
+function emptyFormatStat() {
+  return {
+    bestScore: 0,
+    todayBest: 0,
+    avgScore: 0,
+    bestStreak: 0,
+    peakElo: 0,
+    avgAccuracy: 0,
+    totalRuns: 0,
+    totalSolved: 0
+  };
+}
+
+export async function recordTimedRun({
+  userId,
+  durationSeconds,
+  solved,
+  mistakes,
+  accuracy,
+  bestStreak,
+  peakElo
+}) {
+  await pool.query(
+    `INSERT INTO timed_runs
+       (user_id, duration_seconds, solved, mistakes, accuracy, best_streak, peak_elo)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [userId, durationSeconds, solved, mistakes, accuracy, bestStreak, peakElo]
+  );
+  return getTimedStatsForUser(userId);
+}
+
+export async function getTimedStatsForUser(userId) {
+  const aggRes = await pool.query(
+    `SELECT
+       duration_seconds,
+       MAX(solved)::int AS best_score,
+       COALESCE(MAX(solved) FILTER (WHERE played_at >= DATE_TRUNC('day', NOW())), 0)::int AS today_best,
+       ROUND(AVG(solved))::int AS avg_score,
+       MAX(best_streak)::int AS best_streak,
+       MAX(peak_elo)::int AS peak_elo,
+       ROUND(AVG(accuracy))::int AS avg_accuracy,
+       COUNT(*)::int AS total_runs,
+       COALESCE(SUM(solved), 0)::int AS total_solved
+     FROM timed_runs
+     WHERE user_id = $1
+     GROUP BY duration_seconds`,
+    [userId]
+  );
+
+  const formats = {
+    180: emptyFormatStat(),
+    300: emptyFormatStat(),
+    600: emptyFormatStat()
+  };
+
+  for (const row of aggRes.rows) {
+    if (formats[row.duration_seconds]) {
+      formats[row.duration_seconds] = {
+        bestScore: row.best_score || 0,
+        todayBest: row.today_best || 0,
+        avgScore: row.avg_score || 0,
+        bestStreak: row.best_streak || 0,
+        peakElo: row.peak_elo || 0,
+        avgAccuracy: row.avg_accuracy || 0,
+        totalRuns: row.total_runs || 0,
+        totalSolved: row.total_solved || 0
+      };
+    }
+  }
+
+  const recentRes = await pool.query(
+    `SELECT id, duration_seconds, solved, mistakes, accuracy, best_streak, peak_elo, played_at
+     FROM timed_runs
+     WHERE user_id = $1
+     ORDER BY played_at DESC, id DESC
+     LIMIT 20`,
+    [userId]
+  );
+
+  return {
+    formats,
+    recentRuns: recentRes.rows.map((r) => ({
+      id: r.id,
+      durationSeconds: r.duration_seconds,
+      solved: r.solved,
+      mistakes: r.mistakes,
+      accuracy: r.accuracy,
+      bestStreak: r.best_streak,
+      peakElo: r.peak_elo,
+      playedAt: r.played_at
+    }))
+  };
+}
+
+export async function getLeaderboard() {
+  const ratedRes = await pool.query(
+    `SELECT id, username, current_rating, best_rating, puzzles_solved, wrong_submissions, best_streak
+     FROM users
+     ORDER BY current_rating DESC, puzzles_solved DESC
+     LIMIT 20`
+  );
+
+  const timedRes = await pool.query(
+    `SELECT DISTINCT ON (tr.duration_seconds, tr.user_id)
+       tr.duration_seconds,
+       u.username,
+       tr.solved,
+       tr.accuracy,
+       tr.peak_elo,
+       tr.best_streak,
+       tr.played_at
+     FROM timed_runs tr
+     JOIN users u ON u.id = tr.user_id
+     ORDER BY tr.duration_seconds, tr.user_id, tr.solved DESC, tr.peak_elo DESC, tr.played_at DESC`
+  );
+
+  const timed = { 180: [], 300: [], 600: [] };
+  for (const row of timedRes.rows) {
+    if (timed[row.duration_seconds]) {
+      timed[row.duration_seconds].push({
+        username: row.username,
+        solved: row.solved,
+        accuracy: row.accuracy,
+        peakElo: row.peak_elo,
+        bestStreak: row.best_streak,
+        playedAt: row.played_at
+      });
+    }
+  }
+  for (const key of [180, 300, 600]) {
+    timed[key].sort((a, b) => b.solved - a.solved || b.peakElo - a.peakElo);
+    timed[key] = timed[key].slice(0, 15);
+  }
+
+  return {
+    rated: ratedRes.rows.map((u) => {
+      const total = (u.puzzles_solved || 0) + (u.wrong_submissions || 0);
+      return {
+        id: u.id,
+        username: u.username,
+        currentRating: u.current_rating,
+        bestRating: u.best_rating,
+        puzzlesSolved: u.puzzles_solved,
+        accuracy: total > 0 ? Math.round((u.puzzles_solved / total) * 100) : 100,
+        bestStreak: u.best_streak
+      };
+    }),
+    timed
   };
 }

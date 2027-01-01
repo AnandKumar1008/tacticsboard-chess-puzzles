@@ -10,10 +10,13 @@ import {
   findCachedPuzzlesSortedAsc,
   findUserByEmail,
   findUserByUsername,
+  getLeaderboard,
   getSeenPuzzleIds,
+  getTimedStatsForUser,
   getUserDashboardById,
   initDatabase,
-  pool
+  pool,
+  recordTimedRun
 } from './db.js';
 import {
   hashPassword,
@@ -520,6 +523,56 @@ app.post('/api/me/reset', requireAuth, async (req, res) => {
     res.status(500).json({ error: 'Failed to reset progress' });
   } finally {
     client.release();
+  }
+});
+
+// Record a completed Timed Tactics run (3:00, 5:00, or 10:00)
+app.post('/api/me/timed-runs', requireAuth, async (req, res) => {
+  try {
+    const durationSeconds = Number(req.body.durationSeconds);
+    if (![180, 300, 600].includes(durationSeconds)) {
+      return res.status(400).json({ error: 'durationSeconds must be 180, 300, or 600' });
+    }
+    const solved = Math.max(0, Math.round(Number(req.body.solved) || 0));
+    const mistakes = Math.max(0, Math.round(Number(req.body.mistakes) || 0));
+    const accuracy = Math.max(0, Math.min(100, Math.round(Number(req.body.accuracy) || 0)));
+    const bestStreak = Math.max(0, Math.round(Number(req.body.bestStreak) || 0));
+    const peakElo = Math.max(0, Math.round(Number(req.body.peakElo) || 0));
+
+    const timedStats = await recordTimedRun({
+      userId: req.auth.userId,
+      durationSeconds,
+      solved,
+      mistakes,
+      accuracy,
+      bestStreak,
+      peakElo
+    });
+    res.status(201).json(timedStats);
+  } catch (err) {
+    console.error('POST /api/me/timed-runs error:', err);
+    res.status(500).json({ error: 'Failed to save timed run' });
+  }
+});
+
+app.get('/api/me/timed-stats', requireAuth, async (req, res) => {
+  try {
+    const timedStats = await getTimedStatsForUser(req.auth.userId);
+    res.json(timedStats);
+  } catch (err) {
+    console.error('GET /api/me/timed-stats error:', err);
+    res.status(500).json({ error: 'Failed to load timed stats' });
+  }
+});
+
+// Public leaderboard (Rated Elo + Timed Tactics per-format high scores)
+app.get('/api/leaderboard', async (_req, res) => {
+  try {
+    const data = await getLeaderboard();
+    res.json(data);
+  } catch (err) {
+    console.error('GET /api/leaderboard error:', err);
+    res.status(500).json({ error: 'Failed to load leaderboard' });
   }
 });
 
