@@ -3082,3 +3082,52 @@ body {
   color: #e0f2fe;
 }
 
+/* ==================== CHESS.COM PUZZLE ACCENTS ==================== */
+.chesscom-pill {
+  border-color: rgba(129, 182, 76, 0.45);
+  background: rgba(129, 182, 76, 0.14);
+  color: #d9f99d;
+}
+
+.pill-chesscom {
+  border-color: rgba(129, 182, 76, 0.48);
+  background: rgba(129, 182, 76, 0.16);
+  color: #bef264;
+}
+
+.daily-btn-chesscom {
+  border-color: rgba(129, 182, 76, 0.45);
+  background: rgba(129, 182, 76, 0.14);
+  color: #d9f99d;
+}
+
+.daily-btn-chesscom:hover:not(:disabled) {
+  border-color: rgba(163, 230, 53, 0.72);
+  background: rgba(129, 182, 76, 0.24);
+  color: #ecfccb;
+}
+
+.btn-chesscom-hero {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 18px;
+  border-radius: 12px;
+  border: 1px solid rgba(129, 182, 76, 0.52);
+  background: linear-gradient(135deg, rgba(129, 182, 76, 0.24), rgba(77, 124, 15, 0.34));
+  color: #ecfccb;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.btn-chesscom-hero:hover {
+  transform: translateY(-1px);
+  border-color: rgba(163, 230, 53, 0.8);
+  background: linear-gradient(135deg, rgba(129, 182, 76, 0.34), rgba(77, 124, 15, 0.46));
+  box-shadow: 0 8px 20px rgba(129, 182, 76, 0.2);
+}
+
+

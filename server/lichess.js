@@ -176,7 +176,8 @@ export function triggerBackgroundWarmup(
         minRating,
         resolvedMax,
         excludeIds,
-        themeAliases
+        themeAliases,
+        'Lichess'
       );
       if (available >= minStock) return;
 
@@ -226,7 +227,8 @@ export async function fetchBatchRatedPuzzlesInRange({
     effectiveMax,
     excludeIds,
     count,
-    themeAliases
+    themeAliases,
+    'Lichess'
   );
   results.forEach((p) => excludeSet.add(p.id));
 

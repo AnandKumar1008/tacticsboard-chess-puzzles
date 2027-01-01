@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   BarChart3,
+  Crown,
   Database,
   LayoutDashboard,
   LogIn,
@@ -15,6 +16,7 @@ import {
 const NAV_ITEMS = [
   { path: '/', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/puzzles', label: 'Puzzles', icon: Puzzle },
+  { path: '/chesscom', label: 'Chess.com', icon: Crown },
   { path: '/game', label: 'Timed Game', icon: Timer },
   { path: '/stats', label: 'Stats', icon: BarChart3 },
   { path: '/leaderboard', label: 'Leaderboard', icon: Trophy }

@@ -164,3 +164,45 @@ export async function recordMyTimedRun({
 export async function fetchLeaderboard() {
   return apiRequest('/api/leaderboard');
 }
+
+export async function fetchChessComPuzzleBatch(
+  count = 5,
+  excludeIds = [],
+  rating = null,
+  filters = null
+) {
+  const list = Array.isArray(excludeIds) ? excludeIds.filter(Boolean) : [];
+  const params = new URLSearchParams({ count: String(count) });
+  if (list.length > 0) params.set('exclude', list.join(','));
+  if (typeof rating === 'number' && Number.isFinite(rating)) {
+    params.set('rating', String(Math.round(rating)));
+  }
+  if (filters?.themeEnabled && filters?.theme) {
+    params.set('theme', filters.theme);
+  }
+  if (filters?.ratingEnabled) {
+    if (Number.isFinite(Number(filters.minRating))) {
+      params.set('minRating', String(Math.round(Number(filters.minRating))));
+    }
+    if (Number.isFinite(Number(filters.maxRating))) {
+      params.set('maxRating', String(Math.round(Number(filters.maxRating))));
+    }
+  }
+  const data = await apiRequest(`/api/chesscom/puzzles/batch?${params.toString()}`);
+  return data.puzzles || [];
+}
+
+export async function fetchChessComDailyPuzzle() {
+  return apiRequest('/api/chesscom/puzzles/daily');
+}
+
+export async function calibrateChessComPuzzleRating({
+  puzzleId,
+  solved,
+  playerRating
+}) {
+  return apiRequest('/api/chesscom/puzzles/calibrate', {
+    method: 'POST',
+    body: JSON.stringify({ puzzleId, solved, playerRating })
+  });
+}

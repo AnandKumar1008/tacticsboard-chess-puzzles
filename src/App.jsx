@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Crown,
   Database,
   ExternalLink,
   Eye,
@@ -37,6 +38,7 @@ import {
 } from 'lucide-react';
 import AuthScreen from './components/AuthScreen';
 import ChessBoard from './components/ChessBoard';
+import ChessComPuzzlesPage from './components/ChessComPuzzlesPage';
 import GameHubPage from './components/GameHubPage';
 import LeaderboardPage from './components/LeaderboardPage';
 import Navbar from './components/Navbar';
@@ -191,6 +193,7 @@ function normalizePath(pathname) {
   const allowed = new Set([
     '/',
     '/puzzles',
+    '/chesscom',
     '/game',
     '/game/3',
     '/game/5',
@@ -769,10 +772,13 @@ export default function App() {
     return hintLevel === 1 ? [from] : [from, to];
   }, [hintLevel, status, currentPuzzle, stepIndex]);
 
-  function syncAttemptToDatabase(solved) {
+  function syncAttemptToDatabase(solved, puzzleOverride = null) {
+    const targetPuzzle = puzzleOverride || currentPuzzle;
+    if (!targetPuzzle) return 0;
+
     const optimisticDelta = calculateRatingDelta(
       userRating,
-      currentPuzzle.rating,
+      targetPuzzle.rating,
       solved
     );
     const optimisticRating = applyRatingDelta(userRating, optimisticDelta);
@@ -811,8 +817,8 @@ export default function App() {
     if (!userProfile) {
       const guestAttempt = {
         id: `guest-${Date.now()}-${Math.random()}`,
-        puzzleId: currentPuzzle.id,
-        puzzleRating: currentPuzzle.rating,
+        puzzleId: targetPuzzle.id,
+        puzzleRating: targetPuzzle.rating,
         solved,
         ratingDelta: optimisticDelta,
         attemptedAt: new Date().toISOString()
@@ -828,21 +834,20 @@ export default function App() {
         analytics: nextAnalytics,
         seenIds: Array.from(sessionSeenRef.current).slice(-200)
       });
-      prefetchQueueInBackground(optimisticRating);
+      if (!puzzleOverride) prefetchQueueInBackground(optimisticRating);
       return optimisticDelta;
     }
 
     recordMyAttempt({
-      puzzleId: currentPuzzle.id,
-      puzzleRating: currentPuzzle.rating,
+      puzzleId: targetPuzzle.id,
+      puzzleRating: targetPuzzle.rating,
       solved
     })
       .then((data) => {
         setDbStatus('connected');
         applyDashboardData(data);
         setLastDelta(data.delta);
-        // Keep queue topped up for the user's updated rating band
-        prefetchQueueInBackground(data.user.currentRating);
+        if (!puzzleOverride) prefetchQueueInBackground(data.user.currentRating);
       })
       .catch((err) => {
         if (err.status === 401) {
@@ -1306,6 +1311,31 @@ export default function App() {
     );
   }
 
+  // ==================== CHESS.COM PUZZLES PAGE (/chesscom) ====================
+  if (currentPath === '/chesscom') {
+    return (
+      <ChessComPuzzlesPage
+        userProfile={userProfile}
+        userRating={userRating}
+        streak={stats.streak}
+        boardTheme={boardTheme}
+        setBoardTheme={setBoardTheme}
+        soundEnabled={soundEnabled}
+        setSoundEnabled={setSoundEnabled}
+        autoNext={autoNext}
+        setAutoNext={setAutoNext}
+        onRecordAttempt={(puzzleObj, solved) =>
+          syncAttemptToDatabase(solved, puzzleObj)
+        }
+        onBackToHome={handleBackToHome}
+        onLogout={handleLogout}
+        onOpenAuth={(mode) =>
+          navigate(mode === 'register' ? '/register' : '/login')
+        }
+      />
+    );
+  }
+
   // ==================== MAIN DASHBOARD PAGE (/) ====================
   if (currentPath === '/') {
     return (
@@ -1340,7 +1370,15 @@ export default function App() {
               onClick={handleStartSolving}
             >
               <Play size={18} />
-              <span>Solve Puzzle</span>
+              <span>Lichess Puzzles</span>
+            </button>
+            <button
+              type="button"
+              className="btn-chesscom-hero"
+              onClick={() => navigate('/chesscom')}
+            >
+              <Crown size={17} />
+              <span>Chess.com Puzzles</span>
             </button>
             <button
               type="button"
@@ -1348,7 +1386,7 @@ export default function App() {
               onClick={handleStartDailyPuzzle}
             >
               <Sparkles size={16} />
-              <span>Lichess Daily Puzzle</span>
+              <span>Lichess Daily</span>
             </button>
           </div>
         </section>

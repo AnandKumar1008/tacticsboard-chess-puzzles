@@ -116,35 +116,34 @@ export async function findCachedPuzzlesInRange(
   maxRating,
   excludeIds = [],
   limit = 5,
-  themeAliases = []
+  themeAliases = [],
+  source = null
 ) {
-  const hasTheme = Array.isArray(themeAliases) && themeAliases.length > 0;
-  const res = hasTheme
-    ? await pool.query(
-        `SELECT *
-         FROM cached_puzzles
-         WHERE rating >= $1
-           AND rating <= $2
-           AND NOT (id = ANY($3::text[]))
-           AND EXISTS (
-             SELECT 1
-             FROM jsonb_array_elements_text(themes) AS t(tag)
-             WHERE LOWER(t.tag) = ANY($5::text[])
-           )
-         ORDER BY RANDOM()
-         LIMIT $4`,
-        [minRating, maxRating, excludeIds, limit, themeAliases]
-      )
-    : await pool.query(
-        `SELECT *
-         FROM cached_puzzles
-         WHERE rating >= $1
-           AND rating <= $2
-           AND NOT (id = ANY($3::text[]))
-         ORDER BY RANDOM()
-         LIMIT $4`,
-        [minRating, maxRating, excludeIds, limit]
-      );
+  const params = [minRating, maxRating, excludeIds];
+  let where = `rating >= $1 AND rating <= $2 AND NOT (id = ANY($3::text[]))`;
+
+  if (source) {
+    params.push(source);
+    where += ` AND source = $${params.length}`;
+  }
+  if (Array.isArray(themeAliases) && themeAliases.length > 0) {
+    params.push(themeAliases);
+    where += ` AND EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(themes) AS t(tag)
+      WHERE LOWER(t.tag) = ANY($${params.length}::text[])
+    )`;
+  }
+
+  params.push(limit);
+  const res = await pool.query(
+    `SELECT *
+     FROM cached_puzzles
+     WHERE ${where}
+     ORDER BY RANDOM()
+     LIMIT $${params.length}`,
+    params
+  );
   return res.rows.map(mapCachedRow);
 }
 
@@ -176,32 +175,57 @@ export async function countCachedPuzzlesInRange(
   minRating,
   maxRating,
   excludeIds = [],
-  themeAliases = []
+  themeAliases = [],
+  source = null
 ) {
-  const hasTheme = Array.isArray(themeAliases) && themeAliases.length > 0;
-  const res = hasTheme
-    ? await pool.query(
-        `SELECT COUNT(*)::int AS cnt
-         FROM cached_puzzles
-         WHERE rating >= $1
-           AND rating <= $2
-           AND NOT (id = ANY($3::text[]))
-           AND EXISTS (
-             SELECT 1
-             FROM jsonb_array_elements_text(themes) AS t(tag)
-             WHERE LOWER(t.tag) = ANY($4::text[])
-           )`,
-        [minRating, maxRating, excludeIds, themeAliases]
-      )
-    : await pool.query(
-        `SELECT COUNT(*)::int AS cnt
-         FROM cached_puzzles
-         WHERE rating >= $1
-           AND rating <= $2
-           AND NOT (id = ANY($3::text[]))`,
-        [minRating, maxRating, excludeIds]
-      );
+  const params = [minRating, maxRating, excludeIds];
+  let where = `rating >= $1 AND rating <= $2 AND NOT (id = ANY($3::text[]))`;
+
+  if (source) {
+    params.push(source);
+    where += ` AND source = $${params.length}`;
+  }
+  if (Array.isArray(themeAliases) && themeAliases.length > 0) {
+    params.push(themeAliases);
+    where += ` AND EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(themes) AS t(tag)
+      WHERE LOWER(t.tag) = ANY($${params.length}::text[])
+    )`;
+  }
+
+  const res = await pool.query(
+    `SELECT COUNT(*)::int AS cnt
+     FROM cached_puzzles
+     WHERE ${where}`,
+    params
+  );
   return res.rows[0]?.cnt ?? 0;
+}
+
+/**
+ * Dynamically calibrates a Chess.com puzzle's Elo rating in cached_puzzles
+ * based on player solve/miss outcomes (crowdsourced Elo, K=16).
+ */
+export async function updateCachedPuzzleRating(puzzleId, solved, playerRating = 1200) {
+  const curRes = await pool.query(
+    `SELECT rating FROM cached_puzzles WHERE id = $1 AND source = 'Chess.com' LIMIT 1`,
+    [puzzleId]
+  );
+  if (curRes.rows.length === 0) return null;
+
+  const currentPuzzleRating = Number(curRes.rows[0].rating) || 1350;
+  const expectedPuzzleWin =
+    1 / (1 + Math.pow(10, (playerRating - currentPuzzleRating) / 400));
+  const actualPuzzleScore = solved ? 0 : 1; // puzzle "wins" if player misses
+  const delta = Math.round(16 * (actualPuzzleScore - expectedPuzzleWin));
+  const nextRating = Math.max(600, Math.min(2600, currentPuzzleRating + delta));
+
+  await pool.query(
+    `UPDATE cached_puzzles SET rating = $2 WHERE id = $1`,
+    [puzzleId, nextRating]
+  );
+  return nextRating;
 }
 
 /**

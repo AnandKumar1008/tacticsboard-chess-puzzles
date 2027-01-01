@@ -16,7 +16,8 @@ import {
   getUserDashboardById,
   initDatabase,
   pool,
-  recordTimedRun
+  recordTimedRun,
+  updateCachedPuzzleRating
 } from './db.js';
 import {
   hashPassword,
@@ -31,6 +32,10 @@ import {
   triggerBackgroundWarmup,
   triggerTimedWarmup
 } from './lichess.js';
+import {
+  fetchBatchChessComPuzzles,
+  fetchDailyChessComPuzzle
+} from './chesscom.js';
 import { PUZZLES } from '../src/data/puzzles.js';
 import { THEME_BY_KEY, puzzleMatchesTheme } from '../src/data/themes.js';
 import {
@@ -320,6 +325,71 @@ app.get('/api/puzzles/daily', optionalAuth, async (_req, res) => {
   } catch (err) {
     console.error('GET /api/puzzles/daily error:', err.message);
     res.status(502).json({ error: 'Could not reach Lichess Daily Puzzle API.' });
+  }
+});
+
+// ==================== CHESS.COM PUZZLES API ROUTES ====================
+app.get('/api/chesscom/puzzles/batch', optionalAuth, async (req, res) => {
+  try {
+    let dbSeenIds = [];
+    if (req.auth?.userId) {
+      dbSeenIds = await getSeenPuzzleIds(req.auth.userId);
+    }
+    const { themeKey, hasCustomRating, customMin, customMax } =
+      parseFilterOptions(req.query);
+    const minRating = hasCustomRating ? customMin : 400;
+    const maxRating = hasCustomRating ? customMax : 3000;
+    const count = Math.max(1, Math.min(10, Number(req.query.count) || 5));
+
+    const queryExclude =
+      typeof req.query.exclude === 'string'
+        ? req.query.exclude
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    const excludeIds = Array.from(new Set([...dbSeenIds, ...queryExclude]));
+
+    const puzzles = await fetchBatchChessComPuzzles({
+      minRating,
+      maxRating,
+      excludeIds,
+      count,
+      themeKey,
+      hasStrictFilter: Boolean(themeKey || hasCustomRating)
+    });
+    res.json({ puzzles });
+  } catch (err) {
+    console.error('GET /api/chesscom/puzzles/batch error:', err);
+    res.status(500).json({ error: 'Failed to load Chess.com puzzles' });
+  }
+});
+
+app.get('/api/chesscom/puzzles/daily', optionalAuth, async (_req, res) => {
+  try {
+    const puzzle = await fetchDailyChessComPuzzle();
+    res.json(puzzle);
+  } catch (err) {
+    console.error('GET /api/chesscom/puzzles/daily error:', err.message);
+    res.status(502).json({ error: 'Could not reach Chess.com Daily Puzzle API.' });
+  }
+});
+
+app.post('/api/chesscom/puzzles/calibrate', optionalAuth, async (req, res) => {
+  try {
+    const { puzzleId, solved, playerRating } = req.body || {};
+    if (!puzzleId || typeof solved !== 'boolean') {
+      return res.status(400).json({ error: 'puzzleId and solved are required' });
+    }
+    const nextRating = await updateCachedPuzzleRating(
+      String(puzzleId),
+      solved,
+      parseGuestRating(playerRating)
+    );
+    res.json({ puzzleId, nextRating });
+  } catch (err) {
+    console.error('POST /api/chesscom/puzzles/calibrate error:', err);
+    res.status(500).json({ error: 'Failed to calibrate puzzle rating' });
   }
 });
 
